@@ -144,6 +144,19 @@ model. Add optional greetings and AI disclosures for each language. A recording 
 of the voice call. Openings fall back to the agent's default language when a translation is missing, and the
 deployment's fallback greeting is used when there is no applicable greeting in Behaviour.
 
+### End the conversation when the user says goodbye
+
+In **Agent Registry → Behaviour → Ending the conversation**, choose whether a goodbye ends chat conversations,
+hangs up voice calls, or both. **Recognise common goodbyes** covers "bye", "that's all", "I'm done", "end the call",
+"hang up" (English and Hindi), and "no thanks" right after the agent asks whether there's anything else. Add your own
+phrases, one per line in any language: a message that contains a phrase as whole words ends the conversation, so
+prefer specific phrases over single words. The agent replies with the closing message for the conversation's
+language, or a built-in one, without calling the model. A goodbye during intake also ends the conversation.
+
+On calls the agent hangs up about a second after the closing message finishes, and the widget shows "Call ended."
+In chat, the widget closes the conversation until the user starts a new one. Custom clients see `"ended": true` in
+the chat or intake response. Agents saved before this setting end on common goodbyes in both channels.
+
 Custom interfaces can fetch the language list from a deployment's `/config` endpoint. Pass the selected
 `language` in the chat request or in the WebRTC offer to `POST /__ai/agents/<deployment>/voice`. Select an entry
 from `voice_languages` before starting a call. Apply the returned SDP answer to the audio peer. Collect ICE

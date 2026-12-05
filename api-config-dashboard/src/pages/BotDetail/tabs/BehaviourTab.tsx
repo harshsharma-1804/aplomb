@@ -1,7 +1,7 @@
 import { Plus, Info, ArrowUp, ArrowDown, X } from "lucide-react";
 import { usePageSave } from "../../../components/PageSave";
 import { useEffect, useState } from "react";
-import { AGENT_ADMIN, type AgentBehaviour, type AgentSettings, type LanguageSettings } from "../../../api/agents";
+import { AGENT_ADMIN, DEFAULT_ENDING, type AgentBehaviour, type AgentSettings, type ConversationEnding, type LanguageSettings } from "../../../api/agents";
 import { agentLanguages, languageName } from "./agentVoice";
 import { api } from "../../../api/client";
 import type { AiBot } from "../../../api/types";
@@ -18,6 +18,7 @@ export function BehaviourTab({ bot, onUpdated, readonly }: Props) {
   const [behaviour, setBehaviour] = useState<AgentBehaviour>();
   const [languages, setLanguages] = useState<LanguageSettings>();
   const [language, setLanguage] = useState("");
+  const [phrasesText, setPhrasesText] = useState("");
   const path = `${AGENT_ADMIN}/${bot._id}`;
 
   usePageSave({ persona, rules, behaviour }, save, { enabled: !readonly, ready: Boolean(behaviour), disabled: saving });
@@ -28,7 +29,9 @@ export function BehaviourTab({ bot, onUpdated, readonly }: Props) {
       .then(([settings, result]) => {
         if (!current) return;
         const languages = agentLanguages(settings);
-        setBehaviour(result);
+        const ending = result.ending ?? DEFAULT_ENDING;
+        setBehaviour({ ...result, ending });
+        setPhrasesText(ending.phrases.join("\n"));
         setLanguages(languages);
         setLanguage(languages.default);
       })
@@ -66,6 +69,9 @@ export function BehaviourTab({ bot, onUpdated, readonly }: Props) {
 
   if (!behaviour || !languages) return error ? <ErrorBanner message={error} /> : <Spinner />;
   const disabled = readonly || saving;
+  const ending = behaviour.ending ?? DEFAULT_ENDING;
+  const setEnding = (change: Partial<ConversationEnding>) => setBehaviour({ ...behaviour, ending: { ...ending, ...change } });
+  const phraseCount = ending.phrases.length;
   const openings = [
     ["greeting", "Greeting"],
     ["ai_disclosure", "AI disclosure"],
@@ -109,6 +115,46 @@ export function BehaviourTab({ bot, onUpdated, readonly }: Props) {
             <textarea style={{ ...inputStyle, resize: "vertical" }} maxLength={280} value={behaviour[key][language] ?? ""} disabled={disabled}
               onChange={event => setBehaviour({ ...behaviour, [key]: { ...behaviour[key], [language]: event.target.value } })} />
           </Field>)}
+        </div>
+      </Card>
+
+      <Card>
+        <SectionHead title="Ending the conversation" />
+        <div className="ui-card__body ui-stack">
+          <p className="ui-hint">When the user says goodbye, the agent replies with the closing message and ends the session. This is checked before the model answers, so it doesn't depend on the model.</p>
+          <label className="ui-row"><input type="checkbox" checked={ending.chat} disabled={disabled}
+            onChange={event => setEnding({ chat: event.target.checked })} /> End chat conversations</label>
+          <label className="ui-row"><input type="checkbox" checked={ending.voice} disabled={disabled}
+            onChange={event => setEnding({ voice: event.target.checked })} /> Hang up voice calls after the closing message</label>
+          {(ending.chat || ending.voice) && <>
+            <Field label="Common goodbyes"
+              hint="“Bye”, “that’s all”, “I’m done”, “end the call”, “hang up”, and “no thanks” right after the agent asks whether there’s anything else. English and Hindi.">
+              <label className="ui-row"><input type="checkbox" checked={ending.common} disabled={disabled}
+                onChange={event => setEnding({ common: event.target.checked })} /> Recognise common goodbyes</label>
+            </Field>
+            <Field label={`Your phrases (${phraseCount}/50)`}
+              hint="One per line, in any language. A message that contains a phrase as whole words ends the conversation, so use specific phrases such as “talk to you later” rather than single words. Case and punctuation are ignored.">
+              <textarea style={{ ...inputStyle, resize: "vertical", minHeight: 80 }} value={phrasesText} disabled={disabled}
+                placeholder={"talk to you later\nI'm satisfied, thank you"}
+                onChange={event => {
+                  setPhrasesText(event.target.value);
+                  setEnding({ phrases: [...new Set(event.target.value.split("\n").map(line => line.trim()).filter(Boolean))] });
+                }} />
+            </Field>
+            {phraseCount > 50 || ending.phrases.some(phrase => phrase.length > 80)
+              ? <p className="ui-hint" role="alert">Use up to 50 phrases of 80 characters or fewer.</p> : null}
+            {!ending.common && !phraseCount && <p className="ui-hint" role="alert">Turn on common goodbyes or add a phrase, or conversations won't end.</p>}
+            <Field label="Closing message language">
+              <select className="ui-select" value={language} onChange={event => setLanguage(event.target.value)}>
+                {languages.options.map(code => <option key={code} value={code}>{languageName(code)}</option>)}
+              </select>
+            </Field>
+            <Field label="Closing message" hint="Leave blank to use the built-in message.">
+              <textarea style={{ ...inputStyle, resize: "vertical" }} maxLength={280} value={ending.goodbye[language] ?? ""} disabled={disabled}
+                placeholder="Thanks for getting in touch. Goodbye!"
+                onChange={event => setEnding({ goodbye: { ...ending.goodbye, [language]: event.target.value } })} />
+            </Field>
+          </>}
         </div>
       </Card>
 

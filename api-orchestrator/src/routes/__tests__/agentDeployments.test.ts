@@ -417,7 +417,9 @@ describe("Agent deployments", () => {
       const result = await request(`${endpoint}/behaviour`, { method: "PUT", headers: admin, body: editor });
       expect(result.status).toBe(200);
       expect(result.json()).toMatchObject({ bot: { _id: restaurantBotId, persona: editor.persona, rules: editor.rules }, behaviour });
-      expect((await request(`${endpoint}/behaviour`, { headers: admin })).json()).toEqual(behaviour);
+      expect((await request(`${endpoint}/behaviour`, { headers: admin })).json()).toEqual({
+        ...behaviour, ending: { chat: true, voice: true, common: true, phrases: [], goodbye: {} },
+      });
       expect((await request(`${restaurantId}/config`, { headers })).json()).toMatchObject({
         welcome: "Hello", languages: ["en", locale, "hi"], voice_languages: ["en", locale], default_voice_language: locale,
         push_to_talk: "optional", openings: { [locale]: ["Je suis une IA.", "Bonjour"] },
@@ -1014,6 +1016,91 @@ describe("Agent deployments", () => {
       expect(mocks.chat).not.toHaveBeenCalled();
       expect((await internal("turn", message)).status).toBe(200);
       expect(modelTools().map(tool => tool.function.name)).toContain("bookings_cancel");
+    } finally {
+      if (voiceId) await request(`${restaurantId}/voice/${voiceId}`, { method: "DELETE", headers });
+      vi.unstubAllGlobals();
+      agentRegistryRepo.saveSettings(db, restaurantBotId, previous, false);
+    }
+  });
+
+  it("ends chat and voice conversations on the goodbye phrases set in Behaviour, before the model", async () => {
+    const db = getDb();
+    const previous = agentRegistryRepo.settings(db, restaurantBotId);
+    const bot = aiBotRepo.findById(db, restaurantBotId)!;
+    const admin = { "X-Test-Role": "admin" };
+    const headers = { Origin: origin };
+    const endpoint = `/__config/admin/agents/${restaurantBotId}/behaviour`;
+    const relayAuth = { Authorization: `Bearer ${process.env.ORCH_RELAY_TOKEN}` };
+    const say = (text: string, before?: string) => ({ messages: [
+      ...(before ? [{ from: "bot", to: "user", message: before }] : []), { from: "user", to: "bot", message: text }] });
+    const chat = async (text: string, before?: string) => (await request(`${restaurantId}/chat`, { body: say(text, before), headers })).json();
+    let voiceId: string | undefined;
+    try {
+      // Agents saved before the setting end on common goodbyes in both channels.
+      expect((await request(endpoint, { headers: admin })).json().ending).toEqual({ chat: true, voice: true, common: true, phrases: [], goodbye: {} });
+      clearCalls();
+      const ended = await chat("Okay, I'm satisfied, let's end the chat.");
+      expect(ended.ended).toBe(true);
+      expect(ended.messages.at(-1)).toMatchObject({ from: "bot", message: "Thanks for getting in touch. Goodbye!" });
+      expect((await chat("Thank you. Bye!")).ended).toBe(true);
+      expect((await chat("No thanks", "Is there anything else I can help with?")).ended).toBe(true);
+      expect(mocks.chat).not.toHaveBeenCalled();
+      expect((await chat("No thanks")).ended).toBeUndefined();
+      expect((await chat("Bye the way, are you open on Sunday?")).ended).toBeUndefined();
+      expect(mocks.chat).toHaveBeenCalledTimes(2);
+
+      // Custom phrases and closing message; chat off leaves chat to the model, voice still hangs up.
+      const behaviour = { ...(previous.behaviour ?? { style: "", instructions: "", greeting: {}, ai_disclosure: {}, recording_disclosure: {} }),
+        ending: { chat: false, voice: true, common: false, phrases: ["talk to you later", " "], goodbye: { en: "Bye from the restaurant." } } };
+      const saved = await request(endpoint, { method: "PUT", headers: admin, body: { persona: bot.persona ?? "", rules: bot.rules ?? [], behaviour } });
+      expect(saved.status).toBe(200);
+      expect((await request(endpoint, { headers: admin })).json().ending).toEqual({
+        chat: false, voice: true, common: false, phrases: ["talk to you later"], goodbye: { en: "Bye from the restaurant." },
+      });
+      // Older clients that don't send the setting keep it.
+      const { ending: _omit, ...older } = behaviour;
+      expect((await request(endpoint, { method: "PUT", headers: admin, body: { persona: bot.persona ?? "", rules: bot.rules ?? [], behaviour: older } })).status).toBe(200);
+      expect((await request(endpoint, { headers: admin })).json().ending.phrases).toEqual(["talk to you later"]);
+      expect((await request(endpoint, { method: "PUT", headers: admin,
+        body: { persona: "", rules: [], behaviour: { ...behaviour, ending: { ...behaviour.ending, phrases: Array(51).fill("x").map((x, i) => x + i) } } } })).status).toBe(400);
+      clearCalls();
+      expect((await chat("Thanks, talk to you later")).ended).toBeUndefined();
+      expect(mocks.chat).toHaveBeenCalledTimes(1);
+
+      const relay = vi.fn().mockResolvedValue(Response.json({ sdp: "v=0", type: "answer" }));
+      vi.stubGlobal("fetch", relay);
+      voiceId = (await request(`${restaurantId}/voice`, { body: { sdp: "v=0\r\nvalid-offer", type: "offer" }, headers })).json().session_id as string;
+      const turn = (text: string) => request(`internal/voice/${voiceId}/turn`, { body: say(text), headers: relayAuth });
+      clearCalls();
+      expect((await turn("Goodbye")).json().ended).toBeUndefined();
+      expect((await turn("Okay. Talk to you later!")).json()).toEqual({ message: "Bye from the restaurant.", ended: true });
+      expect(mocks.chat).toHaveBeenCalledTimes(1);
+    } finally {
+      if (voiceId) await request(`${restaurantId}/voice/${voiceId}`, { method: "DELETE", headers });
+      vi.unstubAllGlobals();
+      agentRegistryRepo.saveSettings(db, restaurantBotId, previous, false);
+    }
+  });
+
+  it("ends intake on a goodbye in chat and voice", async () => {
+    const db = getDb();
+    const previous = agentRegistryRepo.settings(db, restaurantBotId);
+    const headers = { Origin: origin };
+    const relayAuth = { Authorization: `Bearer ${process.env.ORCH_RELAY_TOKEN}` };
+    const intake = { enabled: true, intro: { en: "First, a question." }, handoff: { en: "How can I help?" }, verify_record: false, max_attempts: 2,
+      questions: [{ id: "name", kind: "text", prompt: { en: "What is your name?" } }] };
+    let voiceId: string | undefined;
+    try {
+      agentRegistryRepo.saveSettings(db, restaurantBotId, { ...previous, intake: intake as NonNullable<typeof previous.intake> }, false);
+      const first = (await request(`${restaurantId}/intake`, { body: {}, headers })).json();
+      const ended = (await request(`${restaurantId}/intake`, { body: { session_id: first.session_id, answer: "End the chat please" }, headers })).json();
+      expect(ended).toMatchObject({ status: "ended", ended: true, message: "Thanks for getting in touch. Goodbye!" });
+      expect((await request(`${restaurantId}/chat`, { body: { ...message, intake_session: first.session_id }, headers })).status).toBe(409);
+
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ sdp: "v=0", type: "answer" })));
+      voiceId = (await request(`${restaurantId}/voice`, { body: { sdp: "v=0\r\nvalid-offer", type: "offer" }, headers })).json().session_id as string;
+      const answer = (await request(`internal/voice/${voiceId}/intake`, { body: { answer: "bye" }, headers: relayAuth })).json();
+      expect(answer).toMatchObject({ status: "ended", ended: true });
     } finally {
       if (voiceId) await request(`${restaurantId}/voice/${voiceId}`, { method: "DELETE", headers });
       vi.unstubAllGlobals();

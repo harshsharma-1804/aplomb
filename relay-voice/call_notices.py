@@ -18,6 +18,8 @@ LINES = {
     "hi": ("एक पल, अभी देखकर बताते हैं।", "इंतज़ार के लिए धन्यवाद। अभी देखा जा रहा है।", "इंतज़ार के लिए माफ़ कीजिए। जानकारी अभी देखी जा रही है।"),
     "es": ("Voy a comprobarlo.", "Gracias por esperar. Sigo comprobándolo.", "Perdón por la demora. Sigo revisando la información."),
 }
+HANG_UP_AFTER_S = 1.0  # after the closing message stops playing
+CLOSE_BACKSTOP_S = 15.0  # if the end of the closing message is never reported
 IDLE_LINES = {
     "fr": ("Puis-je vous aider avec autre chose ?", "Vous êtes toujours là ?", "Je vais mettre fin à l’appel. Merci et au revoir."),
     "es": ("¿Hay algo más en lo que pueda ayudarle?", "¿Sigue ahí?", "Voy a terminar la llamada. Gracias y hasta luego."),
@@ -41,6 +43,8 @@ class CallNotices:
         self.caller_speaking = False
         self.agent_speaking = False
         self.ending = False
+        self.closing_started = False
+        self.closed = False
         self.checks = 0
 
     def task(self, work):
@@ -71,15 +75,16 @@ class CallNotices:
             self.schedule_idle()
         elif isinstance(frame, BotStartedSpeakingFrame):
             self.agent_speaking = True
+            self.closing_started = self.closing_started or self.ending
             self.reset_idle()
         elif isinstance(frame, InterruptionFrame):
             self.holding.set()
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self.agent_speaking = False
             self.holding.set()
-            if self.ending and self.on_end:
-                self.task(self.on_end())
-            else:
+            if self.ending and self.closing_started:
+                self.task(self.finish(HANG_UP_AFTER_S))
+            elif not self.ending:
                 self.schedule_idle()
 
     async def after_quiet(self):
@@ -94,15 +99,24 @@ class CallNotices:
             self.base_language, ("idle_more", "idle_there", "idle_end")[index]
         )
         self.checks += 1
-        self.ending = closing
         if closing:
-            self.task(self.close_after_playback())
+            self.end_call()
         await self.speak(line)
 
-    async def close_after_playback(self):
-        await asyncio.sleep(10)
-        if self.on_end:
-            await self.on_end()
+    def end_call(self):
+        """The next thing the agent says is its last: hang up once it has played (or after a backstop)."""
+        if self.ending:
+            return
+        self.ending = True
+        self.reset_idle()
+        self.task(self.finish(CLOSE_BACKSTOP_S))
+
+    async def finish(self, delay: float):
+        await asyncio.sleep(delay)  # the caller's speaker still has a little audio buffered
+        if self.closed or not self.on_end:
+            return
+        self.closed = True
+        await self.on_end()
 
     def begin_turn(self):
         self.thinking = True

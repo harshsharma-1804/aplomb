@@ -2,6 +2,7 @@ import { parseWidgetDesign, starterWidgetDesign } from "../../ai/widgetDesign.js
 import { Router, type Request, type Response } from "express";
 import { requirePermission } from "../../auth/rbac.js";
 import { configuredLanguages, defaultBehaviour, languageCode, parseBehaviour, parseLanguages, parseVoice } from "../../ai/agentVoiceSettings.js";
+import { defaultEnding } from "../../ai/conversationEnding.js";
 import { defaultIntake, parseIntake } from "../../ai/agentIntake.js";
 import { intakeVerificationSources, intakeVerificationTool } from "../../ai/intakeVerification.js";
 import { discoverModels } from "../../ai/modelDiscovery.js";
@@ -357,7 +358,8 @@ router.put("/:agentId/intake", (req, res) => {
 });
 
 router.get("/:agentId/behaviour", (req, res) => {
-  res.json(agentRegistryRepo.settings(getDb(), req.params.agentId).behaviour ?? defaultBehaviour);
+  const behaviour = agentRegistryRepo.settings(getDb(), req.params.agentId).behaviour ?? defaultBehaviour;
+  res.json({ ...behaviour, ending: behaviour.ending ?? defaultEnding });
 });
 router.put("/:agentId/behaviour", (req, res) => {
   const db = getDb();
@@ -373,7 +375,9 @@ router.put("/:agentId/behaviour", (req, res) => {
       const bot = aiBotRepo.updateRules(tx, agentId, rules, persona);
       if (!bot) return null;
       const settings = agentRegistryRepo.settings(tx, agentId);
-      agentRegistryRepo.saveSettings(tx, agentId, { ...settings, behaviour }, false);
+      // A client that doesn't send the ending setting keeps the saved one.
+      const ending = behaviour.ending ?? settings.behaviour?.ending;
+      agentRegistryRepo.saveSettings(tx, agentId, { ...settings, behaviour: { ...behaviour, ...(ending ? { ending } : {}) } }, false);
       return bot;
     });
     if (!updated) return void res.status(404).json(missing);

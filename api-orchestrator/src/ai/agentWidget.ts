@@ -291,6 +291,7 @@ export const agentWidget = String.raw`
   let history = [];
   let intake;
   let intakeMessages = [];
+  let conversationEnded = false;
   let busy = false;
   let liveCall;
   let pushToTalk = false;
@@ -326,7 +327,7 @@ export const agentWidget = String.raw`
     const voiceLanguageReady = !settings?.voice_languages?.length || settings.voice_languages.includes(language.value);
     input.hidden = send.hidden = !settings?.chat;
     const intakeUnavailable = settings?.intake && settings.intake_ready === false;
-    input.disabled = send.disabled = busy || !ready || intakeUnavailable || intake?.status === "ended";
+    input.disabled = send.disabled = busy || !ready || intakeUnavailable || intake?.status === "ended" || conversationEnded;
     voice.hidden = !settings?.voice || (customLayout && !voiceAvailable);
     voice.disabled = !liveCall && (busy || !ready || !voiceLanguageReady || !voiceAvailable || intakeUnavailable);
     if (!customLayout) {
@@ -375,6 +376,7 @@ export const agentWidget = String.raw`
   };
   const resetHistory = () => {
     history = [];
+    conversationEnded = false;
     intake = undefined;
     intakeMessages = [];
     input.value = "";
@@ -566,8 +568,9 @@ export const agentWidget = String.raw`
         ...(intake?.session_id ? { intake_session: intake.session_id } : {}),
       });
       history = result.messages;
+      conversationEnded = result.ended === true;
       draw();
-      show("");
+      show(conversationEnded ? "Conversation ended. Select New conversation to start again." : "");
     } catch (error) {
       if (history.at(-1) === optimistic) {
         history.pop();
@@ -587,7 +590,7 @@ export const agentWidget = String.raw`
       intakeMessages.push({ from: "user", message: "Answer submitted" });
       if (result.message) intakeMessages.push({ from: "bot", message: result.message });
       draw();
-      show("");
+      show(result.ended === true ? "Conversation ended. Select New conversation to start again." : "");
     } catch (error) { show(error.message); }
     finally { busy = false; updateControls(); }
   }
@@ -681,6 +684,7 @@ export const agentWidget = String.raw`
         case "listening": showVoice(pushToTalk ? "Hold to talk when you’re ready." : "Go ahead, I’m listening."); break;
         case "thinking": showVoice(title.textContent + " is thinking…"); break;
         case "speaking": showVoice(title.textContent + " is speaking"); break;
+        case "ended": stopVoice("Call ended."); break;
         case "caller_caption":
         case "agent_caption": {
           if (customLayout || typeof data.text !== "string") return;

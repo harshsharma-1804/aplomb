@@ -17,7 +17,8 @@ import { resolveSessionForRequest } from "../auth/appSessionAuth.js";
 import { getAllApps } from "../cache/appCache.js";
 import { config } from "../config/appConfig.js";
 import { getDb } from "../db/client.js";
-import { agentRegistryRepo } from "../db/repos/agentRegistryRepo.js";
+import { agentRegistryRepo, type AgentSettings } from "../db/repos/agentRegistryRepo.js";
+import { endingFor, goodbyeMessage, offersMore, wantsToEnd } from "../ai/conversationEnding.js";
 import { aiBotRepo } from "../db/repos/aiBotRepo.js";
 import { appRepo } from "../db/repos/appRepo.js";
 import { appSessionRepo, hashUa, resolveSessionConfig, type SessionPrincipal } from "../db/repos/appSessionRepo.js";
@@ -32,6 +33,14 @@ const router = Router();
 const windows = new Map<string, { until: number; count: number }>();
 const unavailable = { error: "Agent deployment unavailable.", code: "NOT_FOUND" };
 const intakeRequired = { error: "Complete the agent’s intake before continuing.", code: "INTAKE_REQUIRED" };
+
+/** The closing message when the user's latest message ends the conversation on this channel (Behaviour → Ending the conversation). */
+function closingMessage(settings: AgentSettings, channel: "chat" | "voice", language: string | undefined, text: string, previous?: { from: string; message: string }) {
+  const ending = endingFor(settings.behaviour, channel);
+  if (!ending || !wantsToEnd(text, ending, previous?.from === "bot" && offersMore(previous.message))) return;
+  const fallback = configuredLanguages(settings).default;
+  return goodbyeMessage(ending, language ?? fallback, fallback);
+}
 
 function intakeScope(deployment: Deployment, intake: AgentIntake, origin: string, principal: SessionPrincipal | null, channel: "chat" | "voice") {
   return { deployment: deployment.id, origin, subject: principal?.sessionId ?? "",
@@ -188,7 +197,7 @@ router.post("/internal/voice/:sessionId/:action", async (req, res) => {
   const state = intake?.enabled ? intakeSession(session.id, intakeScope(deployment, intake, session.origin, principal, "voice"), intake) : undefined;
   if (req.params.action === "intake") {
     if (!intake?.enabled || !state) return void res.status(409).json(intakeRequired);
-    await submitIntake(req, res, deployment, bot, intake, state, session.language ?? configuredLanguages(settings).default);
+    await submitIntake(req, res, deployment, bot, intake, state, session.language ?? configuredLanguages(settings).default, "voice");
     return;
   }
   if (intake?.enabled && (state?.status !== "complete" || (intake.verify_record && !intakeVerificationTool(intake, deployment.verifier_endpoint_id)))) {
@@ -202,6 +211,11 @@ router.post("/internal/voice/:sessionId/:action", async (req, res) => {
     return void res.status(400).json({ error: "Invalid conversation messages." });
   }
   endValidation();
+  const closing = closingMessage(settings, "voice", session.language ?? undefined, input.at(-1)!.message, input.at(-2));
+  if (closing) {
+    if (state) state.status = "ended";
+    return void res.json({ message: closing, ended: true });
+  }
   if (voiceTurns.has(session.id)) return void res.status(409).json({ error: "The previous voice turn is still completing." });
   voiceTurns.add(session.id);
   try {
@@ -406,12 +420,17 @@ function requestAccess(req: Request, res: Response, deployment: Deployment, trac
 }
 
 async function submitIntake(req: Request, res: Response, deployment: Deployment, bot: Bot, intake: AgentIntake,
-  state: NonNullable<ReturnType<typeof intakeSession>>, language: string) {
+  state: NonNullable<ReturnType<typeof intakeSession>>, language: string, channel: "chat" | "voice") {
   const tool = intake.verify_record ? intakeVerificationTool(intake, deployment.verifier_endpoint_id) : undefined;
   if (intake.verify_record && !tool) return void res.status(503).json({ error: "Record verification is currently unavailable." });
   const answer = req.body?.answer;
   if (typeof answer !== "string" || !answer.trim() || answer.length > 5000) {
     return void res.status(400).json({ error: "Enter an answer to the current question." });
+  }
+  const closing = state.status === "pending" ? closingMessage(agentRegistryRepo.settings(getDb(), bot.id), channel, language, answer) : undefined;
+  if (closing) {
+    state.status = "ended";
+    return void res.json({ session_id: state.id, status: state.status, message: closing, ended: true });
   }
   if (state.busy) return void res.status(409).json({ error: "The previous answer is still processing." });
   state.busy = true;
@@ -455,7 +474,7 @@ router.post("/:deploymentId/intake", async (req, res) => {
   if (req.body?.answer === undefined && token === undefined) {
     return void res.json({ session_id: state.id, status: state.status, message: intakeOpening(intake, language, languages.default).join(" ") });
   }
-  await submitIntake(req, res, deployment, bot, intake, state, language);
+  await submitIntake(req, res, deployment, bot, intake, state, language, "chat");
 });
 
 router.post("/:deploymentId/chat", async (req, res) => {
@@ -489,6 +508,11 @@ router.post("/:deploymentId/chat", async (req, res) => {
     return void res.status(400).json({ error: "Choose a language configured for this agent." });
   }
   endValidation();
+  const closing = closingMessage(settings, "chat", language, input.at(-1)!.message, input.at(-2));
+  if (closing) {
+    if (state) state.status = "ended";
+    return void res.json({ messages: [...input, { from: "bot", to: "user", message: closing }], ended: true });
+  }
   if (!trace.measure("entitlement", () => meterUsage(getDb(), "agent_turns"))) {
     return void res.status(429).json({ error: "Monthly agent turn limit reached.", code: "MONTHLY_LIMIT_REACHED" });
   }

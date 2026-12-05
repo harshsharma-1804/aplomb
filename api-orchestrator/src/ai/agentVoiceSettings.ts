@@ -1,3 +1,5 @@
+import { parseEndingPhrases, type ConversationEnding } from "./conversationEnding.js";
+
 export type LanguageSettings = { options: string[]; default: string };
 export type LocalizedText = Record<string, string>;
 export type AgentBehaviour = {
@@ -6,6 +8,7 @@ export type AgentBehaviour = {
   greeting: LocalizedText;
   ai_disclosure: LocalizedText;
   recording_disclosure: LocalizedText;
+  ending?: ConversationEnding;
 };
 export type VoiceProfile = {
   stt: { provider_id: string; model: string; locale: string; keywords: string[] };
@@ -96,6 +99,15 @@ export function parseBehaviour(input: unknown): AgentBehaviour {
     style: trimmed(v.style, 500), instructions: trimmed(v.instructions, 5000),
     greeting: localized(v.greeting, 280), ai_disclosure: localized(v.ai_disclosure, 280),
     recording_disclosure: localized(v.recording_disclosure, 280),
+    ...(v.ending === undefined ? {} : { ending: parseEnding(v.ending) }),
+  };
+}
+
+function parseEnding(input: unknown): ConversationEnding {
+  const v = record(input);
+  return {
+    chat: boolean(v.chat), voice: boolean(v.voice), common: boolean(v.common),
+    phrases: parseEndingPhrases(v.phrases), goodbye: localized(v.goodbye, 280),
   };
 }
 

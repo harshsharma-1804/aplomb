@@ -53,7 +53,18 @@ export interface AgentBehaviour {
   greeting: Record<string, string>;
   ai_disclosure: Record<string, string>;
   recording_disclosure: Record<string, string>;
+  ending?: ConversationEnding;
 }
+
+/** Ending the conversation when the user says goodbye (chat and voice). */
+export interface ConversationEnding {
+  chat: boolean;
+  voice: boolean;
+  common: boolean;
+  phrases: string[];
+  goodbye: Record<string, string>;
+}
+export const DEFAULT_ENDING: ConversationEnding = { chat: true, voice: true, common: true, phrases: [], goodbye: {} };
 
 export interface VoiceProfile {
   stt: { provider_id: string; model: string; locale: string; keywords: string[] };

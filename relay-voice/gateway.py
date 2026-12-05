@@ -143,9 +143,14 @@ class GatewayBrain(FrameProcessor):
                 if self.widget:
                     self.widget.hide_caller_captions = False
             reply = result["message"] or "Please start a new call to complete verification."
+            # The caller said goodbye, or verification failed for good: nothing more can happen on this call.
+            ending = result.get("ended") is True or result["status"] == "ended"
         except (httpx.HTTPError, ValueError, KeyError):
             reply = "I couldn’t complete intake. Please start a new call."
+            ending = False
         await self.notices.before_reply()
+        if ending:
+            self.notices.end_call()
         await self.notice(reply)
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
@@ -165,8 +170,8 @@ class GatewayBrain(FrameProcessor):
                 content = " ".join(part.get("text", "") for part in content if isinstance(part, dict))
             if isinstance(content, str) and content.strip():
                 messages.append({"from": "user" if item["role"] == "user" else "bot", "message": content[:5000]})
-        if not messages or messages[-1]["from"] != "user":
-            return
+        if not messages or messages[-1]["from"] != "user" or self.notices.ending:
+            return  # nothing to answer, or the call is closing
         if self.intake_pending:
             await self.collect_intake_answer(frame, messages[-1]["message"])
             return
@@ -176,6 +181,7 @@ class GatewayBrain(FrameProcessor):
         if self.widget:
             self.widget.send("thinking")
         turn_id = None
+        ending = False
         try:
             response = await self.client.post(self.path, json={"messages": messages, "media": media})
             if response.status_code == 409:
@@ -187,9 +193,12 @@ class GatewayBrain(FrameProcessor):
                 result = response.json()
                 reply = result["message"]
                 turn_id = result.get("turn_id")
+                ending = result.get("ended") is True  # the caller said goodbye (Behaviour → Ending the conversation)
         except (httpx.HTTPError, ValueError, KeyError):
             reply = "I couldn’t complete that request. Please try again."
         await self.notices.before_reply()
+        if ending:
+            self.notices.end_call()
         if reply:
             if turn_id:
                 self.timing.expect_output(turn, turn_id)
@@ -240,7 +249,13 @@ async def run_call(connection: SmallWebRTCConnection, offer: Offer):
         observers = [timing, widget] if widget else [timing]
         worker = PipelineWorker(pipeline, params=PipelineParams(), observers=observers, enable_rtvi=False)
         runner = WorkerRunner(handle_sigint=False)
-        brain.notices.on_end = runner.cancel
+        async def hang_up():
+            if widget:
+                widget.send("ended")  # the widget closes its side at once instead of waiting for the connection to drop
+                await asyncio.sleep(0.3)
+            await runner.cancel()
+
+        brain.notices.on_end = hang_up
         await runner.add_workers(worker)
         path = f"/__ai/agents/internal/voice/{offer.session_id}/heartbeat"
 

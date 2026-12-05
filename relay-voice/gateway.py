@@ -1,0 +1,390 @@
+"""WebRTC entry point for the Relay runtime when Orchestrator owns agent configuration."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import secrets
+from contextlib import asynccontextmanager, suppress
+from typing import Literal
+
+import httpx
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from loguru import logger
+from pipecat.frames.frames import (
+    Frame,
+    LLMContextFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+    TTSSpeakFrame,
+)
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.runner.types import SmallWebRTCRunnerArguments
+from pipecat.runner.utils import create_transport
+from pipecat.transports.base_transport import TransportParams
+from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
+from pipecat.transports.smallwebrtc.request_handler import SmallWebRTCRequest
+from pipecat.workers.runner import WorkerRunner
+from pydantic import BaseModel, Field, SecretStr
+
+from call_notices import CallNotices
+from orchestrator_voice_timing import VoiceTimingObserver
+from speech_test import test_provider
+from widget_voice_events import WidgetVoiceEvents
+
+from relay_runtime.agent.definition import AgentDefinition, Idle, Waiting
+from relay_runtime.api.webrtc import handler
+from relay_runtime.config import get_settings
+from relay_runtime.platform import speech_admin
+from relay_runtime.platform.speech_providers import SpeechChoice
+from relay_runtime.providers import build_stt, build_tts
+from relay_runtime.voice.listening import build_vad, mute_strategies, turn_strategies
+
+TOKEN = os.environ.get("ORCH_RELAY_TOKEN", "")
+GATEWAY = os.environ.get("ORCH_GATEWAY_URL", "http://127.0.0.1:3002").rstrip("/")
+active: dict[str, SmallWebRTCConnection] = {}
+tasks: set[asyncio.Task] = set()
+
+
+class SpeechProvider(BaseModel):
+    kind: str
+    model: str
+    label: str
+    base_url: str | None = None
+    api_key: SecretStr | None = None
+
+    def choice(self) -> SpeechChoice:
+        return SpeechChoice(
+            kind=self.kind, model=self.model, label=self.label, base_url=self.base_url,
+            api_key=self.api_key.get_secret_value() if self.api_key else None,
+        )
+
+
+class SpeechSettings(BaseModel):
+    stt: SpeechProvider
+    tts: SpeechProvider
+    voice: str
+    language: str = "en"
+    recognition_locale: str | None = None
+    keywords: list[str] = Field(default_factory=list, max_length=100)
+    rate: float = Field(default=1, ge=0.5, le=2)
+    listening: dict = Field(default_factory=dict)
+    waiting: Waiting = Field(default_factory=lambda: Waiting(enabled=False))
+    idle: Idle = Field(default_factory=lambda: Idle(enabled=False))
+    pronunciations: list[dict[str, str]] = Field(default_factory=list, max_length=100)
+
+
+class SpeechPreview(BaseModel):
+    provider: SpeechProvider
+    text: str = Field(min_length=1, max_length=500)
+    voice: str = Field(min_length=1, max_length=150)
+    language: str = Field(default="en", max_length=24)
+    rate: float = Field(default=1, ge=0.5, le=2)
+    pronunciations: list[dict[str, str]] = Field(default_factory=list, max_length=100)
+
+
+class SpeechTest(BaseModel):
+    service: Literal["stt", "tts"]
+    provider: SpeechProvider
+    voice: str | None = Field(default=None, max_length=150)
+
+
+class Offer(BaseModel):
+    session_id: str = Field(pattern=r"^[\w-]{32}$")
+    type: str
+    sdp: str = Field(min_length=10, max_length=75000)
+    welcome: str = Field(max_length=1500)
+    name: str = Field(max_length=100)
+    speech: SpeechSettings
+    widget_events: bool = False
+    intake: bool = False
+
+
+def authenticate(authorization: str = Header(default="")):
+    if len(TOKEN) < 32 or not secrets.compare_digest(authorization.encode(), f"Bearer {TOKEN}".encode()):
+        raise HTTPException(401, "Orchestrator authentication required")
+
+
+class GatewayBrain(FrameProcessor):
+    """The gateway owns model, knowledge and tools. This processor handles the live media turns."""
+
+    def __init__(
+        self, client: httpx.AsyncClient, session_id: str, timing: VoiceTimingObserver,
+        speech: SpeechSettings, widget: WidgetVoiceEvents | None, intake: bool,
+    ):
+        super().__init__()
+        self.client = client
+        self.path = f"/__ai/agents/internal/voice/{session_id}/turn"
+        self.timing = timing
+        self.widget = widget
+        self.intake_pending = intake
+        self.notices = CallNotices(speech.language, speech.waiting, speech.idle, self.notice)
+
+    async def notice(self, text: str):
+        await self.push_frame(TTSSpeakFrame(text, append_to_context=False))
+
+    async def collect_intake_answer(self, frame: LLMContextFrame, answer: str):
+        frame.context.set_messages([])
+        self.timing.begin()
+        self.notices.begin_turn()
+        if self.widget:
+            self.widget.send("thinking")
+        try:
+            response = await self.client.post(self.path.removesuffix("/turn") + "/intake", json={"answer": answer})
+            response.raise_for_status()
+            result = response.json()
+            if result["status"] == "complete":
+                self.intake_pending = False
+                if self.widget:
+                    self.widget.hide_caller_captions = False
+            reply = result["message"] or "Please start a new call to complete verification."
+            # The caller said goodbye, or verification failed for good: nothing more can happen on this call.
+            ending = result.get("ended") is True or result["status"] == "ended"
+        except (httpx.HTTPError, ValueError, KeyError):
+            reply = "I couldn’t complete intake. Please start a new call."
+            ending = False
+        await self.notices.before_reply()
+        if ending:
+            self.notices.end_call()
+        await self.notice(reply)
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if not isinstance(frame, LLMContextFrame):
+            await self.push_frame(frame, direction)
+            return
+        if frame.speculation:
+            return
+
+        messages = []
+        for item in frame.context.get_messages()[-28:]:
+            if not isinstance(item, dict) or item.get("role") not in {"user", "assistant"}:
+                continue
+            content = item.get("content")
+            if isinstance(content, list):
+                content = " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+            if isinstance(content, str) and content.strip():
+                messages.append({"from": "user" if item["role"] == "user" else "bot", "message": content[:5000]})
+        if not messages or messages[-1]["from"] != "user" or self.notices.ending:
+            return  # nothing to answer, or the call is closing
+        if self.intake_pending:
+            await self.collect_intake_answer(frame, messages[-1]["message"])
+            return
+
+        turn, media = self.timing.begin()
+        self.notices.begin_turn()
+        if self.widget:
+            self.widget.send("thinking")
+        turn_id = None
+        ending = False
+        try:
+            response = await self.client.post(self.path, json={"messages": messages, "media": media})
+            if response.status_code == 409:
+                reply = "I’m still working on your previous request. Give me a moment."
+            elif response.status_code in {401, 404, 429}:
+                reply = "This voice session is no longer available."
+            else:
+                response.raise_for_status()
+                result = response.json()
+                reply = result["message"]
+                turn_id = result.get("turn_id")
+                ending = result.get("ended") is True  # the caller said goodbye (Behaviour → Ending the conversation)
+        except (httpx.HTTPError, ValueError, KeyError):
+            reply = "I couldn’t complete that request. Please try again."
+        await self.notices.before_reply()
+        if ending:
+            self.notices.end_call()
+        if reply:
+            if turn_id:
+                self.timing.expect_output(turn, turn_id)
+            await self.push_frame(LLMFullResponseStartFrame())
+            await self.push_frame(LLMTextFrame(reply))
+            await self.push_frame(LLMFullResponseEndFrame())
+        else:
+            self.notices.schedule_idle()
+
+
+async def run_call(connection: SmallWebRTCConnection, offer: Offer):
+    arguments = SmallWebRTCRunnerArguments(webrtc_connection=connection, session_id=offer.session_id)
+    transport = await create_transport(
+        arguments, {"webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True)}
+    )
+    definition = AgentDefinition.model_validate({
+        "schemaVersion": "0.1.0", "id": offer.session_id, "name": offer.name,
+        "business": {"id": offer.session_id, "name": offer.name, "timezone": "UTC", "hours": {}},
+        "persona": {"name": offer.name, "greeting": offer.welcome},
+        "instructions": "",
+        "voice": {"language": offer.speech.language, "voices": {offer.speech.tts.kind: offer.speech.voice},
+                  "rate": offer.speech.rate, "pronunciations": offer.speech.pronunciations},
+        "stt": {**offer.speech.listening, "language": offer.speech.recognition_locale or offer.speech.language,
+                "keywords": offer.speech.keywords},
+    })
+    settings = get_settings()
+    stt, tts, vad = await asyncio.gather(
+        asyncio.to_thread(build_stt, settings, definition, False, offer.speech.stt.choice()),
+        asyncio.to_thread(build_tts, settings, definition, False, offer.speech.tts.choice()),
+        asyncio.to_thread(build_vad, definition.stt),
+    )
+    connected = asyncio.Event()
+    async with httpx.AsyncClient(base_url=GATEWAY, headers={"Authorization": f"Bearer {TOKEN}"}, timeout=75) as client:
+        user, assistant = LLMContextAggregatorPair(
+            LLMContext(),
+            user_params=LLMUserAggregatorParams(
+                vad_analyzer=vad, user_turn_strategies=turn_strategies(definition.stt),
+                user_mute_strategies=mute_strategies() if offer.welcome else [],
+            ),
+        )
+        timing = VoiceTimingObserver(client, offer.session_id)
+        widget = WidgetVoiceEvents(connection, offer.intake) if offer.widget_events else None
+        brain = GatewayBrain(client, offer.session_id, timing, offer.speech, widget, offer.intake)
+        timing.on_event = brain.notices.frame
+        pipeline = Pipeline([
+            transport.input(), stt, user, brain, tts, transport.output(), assistant,
+        ])
+        observers = [timing, widget] if widget else [timing]
+        worker = PipelineWorker(pipeline, params=PipelineParams(), observers=observers, enable_rtvi=False)
+        runner = WorkerRunner(handle_sigint=False)
+        async def hang_up():
+            if widget:
+                widget.send("ended")  # the widget closes its side at once instead of waiting for the connection to drop
+                await asyncio.sleep(0.3)
+            await runner.cancel()
+
+        brain.notices.on_end = hang_up
+        await runner.add_workers(worker)
+        path = f"/__ai/agents/internal/voice/{offer.session_id}/heartbeat"
+
+        async def allowed():
+            try:
+                return (await client.post(path, timeout=5)).status_code == 204
+            except httpx.HTTPError:
+                return False
+
+        @transport.event_handler("on_client_connected")
+        async def on_client_connected(_transport, _client):
+            if not await allowed():
+                await runner.cancel()
+                return
+            connected.set()
+            if widget:
+                widget.send("starting" if offer.welcome else "listening")
+            if offer.welcome:
+                await worker.queue_frames([TTSSpeakFrame(offer.welcome, append_to_context=False)])
+            else:
+                brain.notices.schedule_idle()
+
+        @transport.event_handler("on_client_disconnected")
+        async def on_client_disconnected(_transport, _client):
+            await runner.cancel()
+
+        async def monitor():
+            try:
+                await asyncio.wait_for(connected.wait(), timeout=30)
+                while True:
+                    await asyncio.sleep(5)
+                    if not await allowed():
+                        break
+            except TimeoutError:
+                pass
+            await runner.cancel()
+
+        watchdog = asyncio.create_task(monitor())
+        try:
+            await runner.run()
+        finally:
+            watchdog.cancel()
+            with suppress(asyncio.CancelledError):
+                await watchdog
+            await brain.notices.close()
+            await timing.close()
+            if widget:
+                widget.captions.interrupted()
+
+
+async def serve_call(connection: SmallWebRTCConnection, offer: Offer):
+    try:
+        await run_call(connection, offer)
+    except Exception:
+        logger.error("Relay voice session {} failed", offer.session_id)
+    finally:
+        active.pop(offer.session_id, None)
+        await connection.disconnect()
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    if len(TOKEN) < 32:
+        raise RuntimeError("ORCH_RELAY_TOKEN must be at least 32 characters")
+    try:
+        yield
+    finally:
+        await handler().close()
+        remaining = list(tasks)
+        for task in remaining:
+            task.cancel()
+        if remaining:
+            await asyncio.gather(*remaining, return_exceptions=True)
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
+@app.post("/orchestrator/speech/voices", dependencies=[Depends(authenticate)])
+async def speech_voices(provider: SpeechProvider):
+    try:
+        return {"voices": await speech_admin.voices(provider.choice())}
+    except (speech_admin.SpeechAdminError, httpx.HTTPError):
+        raise HTTPException(502, "Voice catalog unavailable") from None
+
+
+@app.post("/orchestrator/speech/preview", dependencies=[Depends(authenticate)])
+async def speech_preview(data: SpeechPreview):
+    try:
+        audio, content_type = await speech_admin.preview(
+            data.provider.choice(), data.text, data.voice, data.rate, data.language, data.pronunciations,
+        )
+        if not content_type.startswith("audio/") or not audio or len(audio) > 8_000_000:
+            raise HTTPException(502, "Voice preview audio unavailable")
+        return Response(audio, media_type=content_type, headers={"Cache-Control": "no-store"})
+    except (speech_admin.SpeechAdminError, httpx.HTTPError):
+        raise HTTPException(502, "Check the voice provider, model, and voice") from None
+
+
+@app.post("/orchestrator/speech/test", dependencies=[Depends(authenticate)])
+async def speech_test(data: SpeechTest):
+    return await test_provider(data.provider.choice(), data.service, data.voice)
+
+
+@app.post("/orchestrator/offer", dependencies=[Depends(authenticate)])
+async def offer(data: Offer):
+    if data.type != "offer" or data.session_id in active:
+        raise HTTPException(400, "Invalid WebRTC offer")
+    if len(active) >= 100:
+        raise HTTPException(503, "Voice capacity reached")
+
+    async def on_connection(connection: SmallWebRTCConnection):
+        active[data.session_id] = connection
+        task = asyncio.create_task(serve_call(connection, data))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    return await handler().handle_web_request(
+        SmallWebRTCRequest(sdp=data.sdp, type=data.type), on_connection,
+    )
+
+
+@app.delete("/orchestrator/session/{session_id}", status_code=204, dependencies=[Depends(authenticate)])
+async def stop(session_id: str):
+    connection = active.get(session_id)
+    if connection:
+        await connection.disconnect()

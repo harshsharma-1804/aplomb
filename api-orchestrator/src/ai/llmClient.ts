@@ -1,3 +1,5 @@
+import type { ActivityTrace } from "../activity/timing.js";
+import { loggedFetch } from "../logging/capture.js";
 import { config } from "../config/appConfig.js";
 import { resolveSecret } from "../secrets/resolver.js";
 
@@ -48,6 +50,7 @@ export function resolveProviderKey(provider: LlmProviderConfig): string {
 }
 
 export interface LlmResponse {
+  model?: string;
   content: string | null;
   tool_calls: Array<{ id: string; name: string; args: Record<string, unknown> }>;
 }
@@ -56,18 +59,20 @@ export async function chatCompletion(
   provider: LlmProviderConfig,
   messages: LlmMessage[],
   tools?: LlmToolDef[],
-  timeoutMs?: number
+  timeoutMs?: number,
+  observation?: { trace?: ActivityTrace; purpose: string },
 ): Promise<LlmResponse> {
-  const apiKey = resolveProviderKey(provider);
-  const url = `${provider.base_url.replace(/\/$/, "")}/chat/completions`;
+  const end = observation?.trace?.start("llm");
+  const model = { provider_id: provider.id, provider: provider.name, requested: provider.model,
+    purpose: observation?.purpose ?? "response", reported: undefined as string | undefined };
   const effectiveTimeout = timeoutMs ?? config.ai.llmTimeoutMs;
-
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
-  let res: Response;
   try {
-    res = await fetch(url, {
+    const apiKey = resolveProviderKey(provider);
+    const url = `${provider.base_url.replace(/\/$/, "")}/chat/completions`;
+    const res = await loggedFetch("model", url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -79,38 +84,31 @@ export async function chatCompletion(
         ...(tools && tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
       }),
       signal: controller.signal,
+      redirect: observation?.purpose === "connection_test" ? "error" : undefined,
     });
-  } catch (e: any) {
-    if (e.name === "AbortError") {
-      throw Object.assign(new Error(`LLM request timed out after ${effectiveTimeout}ms`), { code: "AI_PROVIDER_ERROR" });
-    }
-    throw Object.assign(new Error(`LLM unreachable: ${e.message}`), { code: "AI_PROVIDER_ERROR" });
+    if (!res.ok) throw providerError(`LLM provider returned ${res.status}`);
+    const data = await res.json() as any;
+    if (typeof data.model === "string" && data.model.trim()) model.reported = data.model.trim().slice(0, 240);
+    const choice = data.choices?.[0];
+    if (!choice) throw providerError("LLM provider returned no choices");
+
+    const rawToolCalls = (choice.message?.tool_calls ?? []).map((tc: any) => {
+      let args: Record<string, unknown> = {};
+      try { args = JSON.parse(tc.function?.arguments ?? "{}"); } catch { /* empty */ }
+      return { id: tc.id ?? "", name: tc.function?.name ?? "", args };
+    });
+    end?.("ok", model);
+    return { content: choice.message?.content ?? null, tool_calls: rawToolCalls, model: model.reported };
+  } catch (error) {
+    end?.("error", model);
+    if (controller.signal.aborted) throw providerError(`LLM request timed out after ${effectiveTimeout}ms`);
+    if (error instanceof Error && "code" in error && error.code === "AI_PROVIDER_ERROR") throw error;
+    throw providerError("LLM provider request failed");
   } finally {
     clearTimeout(timer);
   }
+}
 
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw Object.assign(
-      new Error(`LLM provider returned ${res.status}: ${body.slice(0, 300)}`),
-      { code: "AI_PROVIDER_ERROR" }
-    );
-  }
-
-  const data = await res.json() as any;
-  const choice = data.choices?.[0];
-  if (!choice) {
-    throw Object.assign(new Error("LLM provider returned no choices"), { code: "AI_PROVIDER_ERROR" });
-  }
-
-  const rawToolCalls = (choice.message?.tool_calls ?? []).map((tc: any) => {
-    let args: Record<string, unknown> = {};
-    try { args = JSON.parse(tc.function?.arguments ?? "{}"); } catch { /* empty */ }
-    return { id: tc.id ?? "", name: tc.function?.name ?? "", args };
-  });
-
-  return {
-    content: choice.message?.content ?? null,
-    tool_calls: rawToolCalls,
-  };
+function providerError(message: string) {
+  return Object.assign(new Error(message), { code: "AI_PROVIDER_ERROR" });
 }

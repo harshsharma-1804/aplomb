@@ -1,0 +1,22 @@
+services:
+  orchestrator-unified:
+    environment:
+      ORCH_RELAY_URL: http://relay-voice:8765
+      ORCH_RELAY_TOKEN: ${ORCH_RELAY_TOKEN:?Set a private Relay token of at least 32 characters}
+      ORCH_RELAY_BROWSER_ICE_SERVERS: '${ORCH_RELAY_BROWSER_ICE_SERVERS:-[]}'
+  relay-voice:
+    build:
+      context: ./relay-voice
+      args:
+        RELAY_RUNTIME_IMAGE: ${RELAY_RUNTIME_IMAGE:-relay-runtime:local}
+    restart: unless-stopped
+    environment:
+      ORCH_GATEWAY_URL: http://orchestrator-unified:3002
+      ORCH_RELAY_TOKEN: ${ORCH_RELAY_TOKEN:?Set a private Relay token of at least 32 characters}
+      RELAY_ICE_SERVERS: '${RELAY_ICE_SERVERS:-[]}'
+      RELAY_HOST: 0.0.0.0
+    volumes:
+      - relay-model-cache:/home/relay/.cache
+
+volumes:
+  relay-model-cache: {}

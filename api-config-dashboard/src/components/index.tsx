@@ -40,12 +40,14 @@ export function Table({ cols, rows, onRowClick }: {
     </tr>)}
   </tbody></table></div>;
 }
-export function Modal({ title, onClose, children, width = 520 }: { title: string; onClose: () => void; children: React.ReactNode; width?: number }) {
+export function Modal({ title, description, onClose, children, width = 520, footer }: {
+  title: string; description?: string; onClose: () => void; children: React.ReactNode; width?: number; footer?: React.ReactNode;
+}) {
   const id = useId(); const ref = useRef<HTMLDivElement>(null); const close = useRef(onClose); close.current = onClose;
   const opener = useRef(document.activeElement as HTMLElement | null);
   useEffect(() => {
     const prior = opener.current;
-    const controls = () => Array.from(ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"]') ?? []).filter(el => el.getClientRects().length);
+    const controls = () => Array.from(ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],summary,[tabindex="0"]') ?? []).filter(el => el.getClientRects().length);
     (controls().find(el => el.tagName === "INPUT") ?? controls()[0] ?? ref.current)?.focus();
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close.current(); }
@@ -59,9 +61,11 @@ export function Modal({ title, onClose, children, width = 520 }: { title: string
     const node = ref.current;
     return () => { node?.removeEventListener("keydown", handler); prior?.focus(); };
   }, []);
-  return createPortal(<div className="ui-overlay" onClick={e => { if (e.target === e.currentTarget) onClose(); }}><div ref={ref} className="ui-modal" role="dialog" aria-modal="true" aria-labelledby={id} tabIndex={-1} style={{ width }}>
-    <div className="ui-modal__head"><h2 className="ui-modal__title" id={id}>{title}</h2><button type="button" className="ui-iconbtn" onClick={onClose} aria-label="Close dialog"><X /></button></div>
+  return createPortal(<div className="ui-overlay" onClick={e => { if (e.target === e.currentTarget) onClose(); }}><div ref={ref} className="ui-modal" role="dialog" aria-modal="true" aria-labelledby={id} aria-describedby={description ? `${id}-description` : undefined} tabIndex={-1} style={{ width }}>
+    <div className="ui-modal__head"><div><h2 className="ui-modal__title" id={id}>{title}</h2>
+      {description && <p className="ui-modal__description ui-muted" id={`${id}-description`}>{description}</p>}</div><button type="button" className="ui-iconbtn" onClick={onClose} aria-label="Close dialog"><X /></button></div>
     <div className="ui-modal__body">{children}</div>
+    {footer && <div className="ui-modal__foot">{footer}</div>}
   </div></div>, document.body);
 }
 export function Confirm({ message, onConfirm, onCancel, danger = false }: { message: string; onConfirm: () => void; onCancel: () => void; danger?: boolean }) {

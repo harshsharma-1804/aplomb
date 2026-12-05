@@ -1,0 +1,57 @@
+.widget-editor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 18px;
+}
+.widget-editor-pane {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+}
+.widget-editor-code {
+  width: 100%;
+  height: 435px;
+  padding: 12px;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--text);
+  font: 12.5px/1.65 "JetBrains Mono", monospace;
+  tab-size: 2;
+}
+.widget-preview-head,
+.widget-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.widget-preview-stage {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--field);
+}
+.widget-preview-frame {
+  display: block;
+  width: 100%;
+  height: 413px;
+  border: 0;
+  border-radius: 8px;
+  background: #eaf0f7;
+}
+.widget-preview-frame.is-mobile {
+  max-width: 320px;
+}
+@media (max-width: 760px) {
+  .widget-editor-grid { grid-template-columns: minmax(0, 1fr); }
+  .widget-editor-code { height: 300px; }
+  .widget-preview-frame { height: 410px; }
+}

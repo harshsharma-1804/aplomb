@@ -1,4 +1,4 @@
-import { eq, ne } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { randomUUID, randomBytes } from "crypto";
 import { hash as argon2Hash, verify as argon2Verify } from "@node-rs/argon2";
 import { ai_bots, ai_providers } from "../schema.js";
@@ -58,7 +58,7 @@ export interface BotLimits {
 }
 
 export type SerializedBot = {
-  id: string; _id: string; name: string; is_active: boolean;
+  id: string; _id: string; name: string; is_active: boolean; legacy_access: boolean;
   allowed_app_ids: string[];          // derived from app_permissions (backward compat)
   allowed_provider_ids: string[];
   app_permissions: AppPermissionsMap;
@@ -84,6 +84,7 @@ function parsePermissions(row: typeof ai_bots.$inferSelect): AppPermissionsMap {
 }
 
 function serialize(row: typeof ai_bots.$inferSelect): SerializedBot {
+  const { api_key_hash: _keyHash, ...safe } = row;
   const appPerms = parsePermissions(row);
   // derive allowed_app_ids: apps where at least one permission is true
   const allowedAppIds = Object.entries(appPerms)
@@ -91,7 +92,7 @@ function serialize(row: typeof ai_bots.$inferSelect): SerializedBot {
     .map(([id]) => id);
 
   return {
-    ...row,
+    ...safe,
     _id: row.id,
     app_permissions:      appPerms,
     allowed_app_ids:      allowedAppIds,
@@ -100,26 +101,6 @@ function serialize(row: typeof ai_bots.$inferSelect): SerializedBot {
     limits:               JSON.parse(row.limits ?? "{}"),
     persona:              row.persona ?? "",
   };
-}
-
-// ── Uniqueness helper ─────────────────────────────────────────────────────────
-
-function checkAppConflicts(db: DrizzleDb, botId: string, appIds: string[]) {
-  const otherBots = db.select().from(ai_bots).where(ne(ai_bots.id, botId)).all();
-  for (const appId of appIds) {
-    const conflict = otherBots.find(b => {
-      const perms: AppPermissionsMap = JSON.parse(b.app_permissions ?? "{}");
-      if (Object.keys(perms).length) return !!perms[appId];
-      // fall back to legacy allowed_app_ids for bots not yet migrated
-      return (JSON.parse(b.allowed_app_ids ?? "[]") as string[]).includes(appId);
-    });
-    if (conflict) {
-      throw Object.assign(
-        new Error(`App "${appId}" is already assigned to bot "${conflict.name}" — remove it there first`),
-        { code: "APP_ALREADY_ASSIGNED" }
-      );
-    }
-  }
 }
 
 // ── Repo ──────────────────────────────────────────────────────────────────────
@@ -156,7 +137,7 @@ export const aiBotRepo = {
     return this.listSafe(db).filter(b => b.allowed_app_ids.includes(appId));
   },
 
-  findById(db: DrizzleDb, id: string) {
+  findById(db: Pick<DrizzleDb, "select">, id: string) {
     const row = db.select().from(ai_bots).where(eq(ai_bots.id, id)).get();
     return row ? serialize(row) : null;
   },
@@ -164,7 +145,6 @@ export const aiBotRepo = {
   // Update app_permissions map (and keep allowed_app_ids in sync for legacy compat)
   updateAppPermissions(db: DrizzleDb, botId: string, perms: AppPermissionsMap) {
     const appIds = Object.entries(perms).filter(([, p]) => p.read || p.write).map(([id]) => id);
-    checkAppConflicts(db, botId, appIds);
     const allowedAppIds = JSON.stringify(appIds);
     db.update(ai_bots).set({
       app_permissions: JSON.stringify(perms),
@@ -178,8 +158,6 @@ export const aiBotRepo = {
     const bot = db.select().from(ai_bots).where(eq(ai_bots.id, botId)).get();
     if (!bot) return null;
     const perms: AppPermissionsMap = parsePermissions(bot);
-    // If adding a new app → check conflict
-    if (!perms[appId]) checkAppConflicts(db, botId, [appId]);
     if (perm.read || perm.write) {
       perms[appId] = perm;
     } else {
@@ -200,7 +178,7 @@ export const aiBotRepo = {
     return this.findById(db, id);
   },
 
-  updateRules(db: DrizzleDb, id: string, rules: string[], persona: string) {
+  updateRules(db: Pick<DrizzleDb, "select" | "update">, id: string, rules: string[], persona: string) {
     const clean = rules.map(r => r.trim()).filter(Boolean).slice(0, 20);
     for (const r of clean) {
       if (r.length > 500) throw new Error(`Rule exceeds 500 characters: "${r.slice(0, 60)}…"`);

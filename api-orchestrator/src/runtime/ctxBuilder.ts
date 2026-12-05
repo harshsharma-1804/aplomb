@@ -1,3 +1,4 @@
+import { loggedFetch } from "../logging/capture.js";
 import { isHostAllowedForOrg } from "../cache/allowlistCache.js";
 import { getAppByPath } from "../cache/appCache.js";
 import { getDb } from "../db/client.js";
@@ -59,7 +60,7 @@ export function buildContext(
     if (!isHostAllowedForOrg(url, orgId)) {
       return Promise.reject(Object.assign(new Error(`fetch() target host is not in your allowlist: ${url}`), { code: "SCRIPT_FETCH_HOST_NOT_ALLOWED" }));
     }
-    return globalThis.fetch(input as any, init);
+    return loggedFetch("upstream", input as any, init);
   };
 
   const internalCall = async (

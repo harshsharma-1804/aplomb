@@ -1,3 +1,4 @@
+import { loggedFetch } from "../logging/capture.js";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
 import type { Request, Response } from "express";
 import type { CachedApp } from "../cache/appCache.js";
@@ -43,7 +44,7 @@ async function discover(issuer: string): Promise<DiscoveryDoc> {
   const cached = discoveryCache.get(issuer);
   if (cached) return cached;
   const url = `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+  const res = await loggedFetch("authentication", url, { signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw new Error(`OIDC discovery failed for ${issuer}: ${res.status}`);
   const doc = await res.json() as Partial<DiscoveryDoc>;
   if (!doc.authorization_endpoint || !doc.token_endpoint) {
@@ -188,7 +189,7 @@ async function exchangeCode(
     code_verifier: codeVerifier,
   });
   if (clientSecret) body.set("client_secret", clientSecret);
-  const res = await fetch(token_endpoint, {
+  const res = await loggedFetch("authentication", token_endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
     body,

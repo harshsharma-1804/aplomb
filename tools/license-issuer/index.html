@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aplomb License Issuer</title>
+<style>
+  body{margin:0;background:#f4f6fb;color:#18243a;font:15px/1.5 system-ui,sans-serif}main{max-width:710px;margin:4vh auto;padding:26px}
+  h1{margin:0 0 16px;font-size:28px}form{background:#fff;border:1px solid #d9e0ef;border-radius:12px;padding:22px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:13px}label{display:grid;gap:4px}
+  input{font:inherit;padding:7px;border:1px solid #b9c4d9;border-radius:6px;width:100%;box-sizing:border-box}
+  fieldset{margin:17px 0;border:1px solid #d9e0ef;border-radius:8px;padding:11px 14px}legend{font-weight:650}
+  .checks{display:flex;gap:12px;flex-wrap:wrap}.checks label{display:flex;gap:6px;align-items:center}.checks input{width:auto}
+  button{background:#2449a8;color:#fff;border:0;border-radius:7px;padding:9px 15px;font:inherit;font-weight:650;cursor:pointer}
+  p{margin:10px 0 0}#status{color:#465570}button:disabled{opacity:.6}
+</style>
+<main>
+  <h1>Aplomb License Issuer</h1>
+  <form id="license-form">
+    <div class="grid">
+      <label>Installation ID <input name="installation_id" autocomplete="off" required maxlength="100"></label>
+      <label>Plan name <input name="plan" required maxlength="100"></label>
+      <label>Expires at <input name="expires_at" type="datetime-local" required></label>
+      <label>Publishing grace (days) <input name="grace_days" type="number" min="0" max="365" step="1" value="0"></label>
+    </div>
+    <fieldset>
+      <legend>Services</legend>
+      <div class="checks">
+        <label><input type="checkbox" name="gateway_enabled" checked> API Gateway</label>
+        <label><input type="checkbox" name="feature" value="agent_chat" checked> Agent Chat</label>
+        <label><input type="checkbox" name="feature" value="browser_voice"> Browser Voice</label>
+        <label><input type="checkbox" name="feature" value="telephony"> Telephony entitlement</label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Monthly allowances</legend>
+      <div class="grid">
+        <label>Gateway requests <input name="gateway_requests" type="number" min="0" step="1" placeholder="Unlimited"></label>
+        <label>Agent turns <input name="agent_turns" type="number" min="0" step="1" placeholder="Unlimited"></label>
+        <label>Browser voice minutes <input name="browser_voice_minutes" type="number" min="0" step="1" placeholder="Unlimited"></label>
+        <label>Telephony minutes <input name="telephony_minutes" type="number" min="0" step="1" placeholder="Unlimited"></label>
+      </div>
+    </fieldset>
+    <button type="submit">Download signed license</button>
+    <p id="status" role="status"></p>
+  </form>
+</main>
+<script>
+  const form = document.getElementById("license-form");
+  const status = document.getElementById("status");
+  const day = new Date(Date.now() + 86400000);
+  day.setMinutes(day.getMinutes() - day.getTimezoneOffset());
+  form.elements.expires_at.value = day.toISOString().slice(0, 16);
+  form.elements.installation_id.value = new URLSearchParams(location.search).get("installation_id") || "";
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = form.querySelector("button");
+    const input = new FormData(form);
+    const limits = {};
+    for (const meter of ["gateway_requests", "agent_turns", "browser_voice_minutes", "telephony_minutes"]) {
+      if (input.get(meter) !== "") limits[meter] = Number(input.get(meter));
+    }
+    button.disabled = true;
+    status.textContent = "Signing license…";
+    try {
+      const response = await fetch("/licenses", {
+        method: "POST", headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({installation_id:input.get("installation_id").trim(), plan:input.get("plan"),
+          expires_at:new Date(input.get("expires_at")).toISOString(), grace_days:Number(input.get("grace_days")),
+          features:input.getAll("feature"), gateway_enabled:input.has("gateway_enabled"), limits}),
+      });
+      if (!response.ok) throw new Error((await response.json()).error);
+      const file = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = file;
+      link.download = "aplomb-license.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(file), 1000);
+      status.textContent = "The license is ready to upload in Orchestrator.";
+    } catch (error) { status.textContent = error.message; }
+    finally { button.disabled = false; }
+  });
+</script>
+</html>

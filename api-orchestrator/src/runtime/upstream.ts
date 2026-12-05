@@ -1,3 +1,4 @@
+import { beginLog, remoteTarget } from "../logging/capture.js";
 import { Pool } from "undici";
 import CircuitBreaker from "opossum";
 import { resolveSecret } from "../secrets/resolver.js";
@@ -117,12 +118,18 @@ export async function callUpstream(
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (attempt > 0) await sleep(jitter(200 * Math.pow(2, attempt - 1)));
 
+    const log = beginLog("upstream", "outbound", remoteTarget(upstreamUrl), {
+      method: upstreamMethod, requestHeaders: reqHeaders, requestBody: body,
+      requestType: endpoint.upstream.body_content_type,
+    });
     try {
       const result = await breaker.fire(origin, path, upstreamMethod, reqHeaders, body) as {
         status: number; body: string; headers: Record<string, string>;
       };
+      log?.finish({ status: result.status, response: result.body, responseHeaders: result.headers, responseType: result.headers["content-type"] });
       return result;
     } catch (err) {
+      log?.finish({ outcome: "error" });
       lastError = err as Error;
       if (!canRetry) break;
     }

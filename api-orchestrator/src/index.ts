@@ -16,12 +16,18 @@ import { warmJwksCache } from "./auth/oidcValidate.js";
 import { initLogger } from "./runtime/logger.js";
 import { bootstrapOrganization, bootstrapAdmin, bootstrapBuiltinAiProvider } from "./db/bootstrap.js";
 import { errorHandler } from "./middlewares/errorHandler.js";
+import { activityRepo } from "./db/repos/activityRepo.js";
 import { appSessionRepo } from "./db/repos/appSessionRepo.js";
 import { purgeLoginChallenges } from "./auth/appTwoFactor.js";
+import agentDeploymentsRouter from "./routes/agentDeployments.routes.js";
+import { loadInstallationLicense } from "./licensing/entitlements.js";
 import rootRouter from "./routes/index.route.js";
+import { logGatewayRequest } from "./logging/capture.js";
+import { loggingStore } from "./logging/store.js";
 import { closeAllPools } from "./runtime/dbUpstream.js";
 
 const app = express();
+app.use(logGatewayRequest);
 
 app.use(helmet({
   contentSecurityPolicy: false,
@@ -66,6 +72,8 @@ const runtimeCors = cors({
   exposedHeaders: ["X-Orchestrator-App","X-Orchestrator-Version","X-Orchestrator-Mode"],
   maxAge: 86400,
 });
+
+app.use("/__ai/agents", express.json({ limit: "4mb" }), cookieParser(), agentDeploymentsRouter);
 
 app.use("/__health",  openCors);
 app.use("/__config",  dashboardCors);
@@ -161,6 +169,9 @@ app.use(errorHandler);
 async function start(): Promise<void> {
   await initDb();
   await bootstrapOrganization();
+  await loadInstallationLicense();
+  activityRepo.purge(getDb());
+  loggingStore.purge();
   await bootstrapAdmin();
   bootstrapBuiltinAiProvider();
   initAppCache();
@@ -177,6 +188,8 @@ async function start(): Promise<void> {
     try {
       const n = appSessionRepo.purgeExpired(getDb());
       const c = purgeLoginChallenges();
+      activityRepo.purge(getDb());
+      loggingStore.purge();
       if (n || c) console.log(`[sessions] Purged ${n} expired app sessions, ${c} login challenges`);
     } catch {}
   }, 3600_000);

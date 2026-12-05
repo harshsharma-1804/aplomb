@@ -10,6 +10,8 @@ interface SessionState {
 }
 
 const PERMISSIONS: Record<string, Array<"admin" | "sub_admin" | "viewer">> = {
+  "manage:logging": ["admin"],
+  "view:activity": ["admin"],
   "view:any":         ["admin", "sub_admin", "viewer"],
   "test:endpoint":    ["admin", "sub_admin", "viewer"],
   "edit:endpoints":   ["admin", "sub_admin"],

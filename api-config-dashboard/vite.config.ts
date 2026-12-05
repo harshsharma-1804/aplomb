@@ -6,6 +6,11 @@ export default defineConfig({
   server: {
     port: 5000,
     proxy: {
+      "/__ai": {
+        target: process.env["VITE_ORCHESTRATOR_URL"] ?? "http://localhost:3002",
+        changeOrigin: true,
+        credentials: true,
+      },
       "/__config": {
         target: process.env["VITE_ORCHESTRATOR_URL"] ?? "http://localhost:3002",
         changeOrigin: true,

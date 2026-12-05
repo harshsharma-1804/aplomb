@@ -1,0 +1,25 @@
+# Sample business websites for testing the agent widget, on their own address (http://localhost:3005), the way a
+# customer's website would embed it, plus a fictional insurer's policy API (http://localhost:3006) that the
+# gateway verifies Nilgiri callers against. See demo-site/README.md.
+#
+#   docker compose -p aplomb-demo -f docker-compose.demo.yml up -d
+services:
+  demo-site:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "${DEMO_SITE_PORT:-3005}:80"
+    volumes:
+      - ./demo-site/site:/usr/share/nginx/html:ro
+      - ./demo-site/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+  # Reached by the gateway as http://host.docker.internal:3006 (already in its upstream host allowlist).
+  # Bound to this machine only: it serves (fictional) personal data.
+  nilgiri-api:
+    image: python:3.12-alpine
+    restart: unless-stopped
+    command: ["python", "-u", "/app/server.py"]
+    ports:
+      - "127.0.0.1:${NILGIRI_API_PORT:-3006}:8000"
+    volumes:
+      - ./demo-site/nilgiri-api:/app:ro

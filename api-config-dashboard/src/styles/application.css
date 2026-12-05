@@ -179,7 +179,7 @@ button[data-page-save] { display:none; }
 .app-login-theme { position:absolute; top:24px; right:24px; }
 
 /* Header actions stay together when a tab contributes a Save action. */
-.app-bot-header-actions { margin-left:auto; flex-shrink:0; gap:8px; }
+.app-bot-header-actions { margin-left:auto; min-width:0; gap:8px; }
 .app-bot-header-actions [data-page-save-slot]:empty { display:none; }
 .app-bot-header-actions .app-common-save { margin-left:0; }
 /* Keep keyboard focus visible without an outline clipped into vertical rails. */

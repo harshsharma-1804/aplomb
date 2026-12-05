@@ -1,3 +1,4 @@
+import { beginLog } from "../logging/capture.js";
 import nodemailer from "nodemailer";
 import type { Transporter } from "nodemailer";
 import { mailSenderRepo, type MailPurpose, type ResolvedSender } from "../db/repos/mailSenderRepo.js";
@@ -62,15 +63,22 @@ export async function sendViaSender(senderId: string, params: {
 }
 
 async function deliver(cfg: ResolvedSender, params: { to: string; subject: string; html: string; text: string }): Promise<{ sender: string }> {
-  const transport = getTransport(cfg);
-  await transport.sendMail({
-    from: cfg.from,
-    to: params.to,
-    subject: params.subject,
-    text: params.text,
-    html: params.html,
-  });
-  return { sender: cfg.name };
+  const log = beginLog("authentication", "outbound", "SMTP delivery", { metadataOnly: true });
+  try {
+    const transport = getTransport(cfg);
+    await transport.sendMail({
+      from: cfg.from,
+      to: params.to,
+      subject: params.subject,
+      text: params.text,
+      html: params.html,
+    });
+    log?.finish();
+    return { sender: cfg.name };
+  } catch (error) {
+    log?.finish({ outcome: "error" });
+    throw error;
+  }
 }
 
 // ── Templates ─────────────────────────────────────────────────────────────────

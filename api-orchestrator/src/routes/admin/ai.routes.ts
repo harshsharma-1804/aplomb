@@ -1,6 +1,11 @@
+import { performance } from "node:perf_hooks";
 import { Router } from "express";
+import { allowsAgents } from "../../licensing/entitlements.js";
 import { getDb } from "../../db/client.js";
 import { appRepo } from "../../db/repos/appRepo.js";
+import { discoverModels } from "../../ai/modelDiscovery.js";
+import { chatCompletion } from "../../ai/llmClient.js";
+import { secretRepo } from "../../db/repos/secretRepo.js";
 import { aiProviderRepo } from "../../db/repos/aiProviderRepo.js";
 import { aiBotRepo } from "../../db/repos/aiBotRepo.js";
 import { aiToolCallRepo } from "../../db/repos/aiToolCallRepo.js";
@@ -12,38 +17,77 @@ const router = Router();
 
 // ── AI Providers ──────────────────────────────────────────────────────────────
 
-router.get("/providers", requirePermission("manage:providers"), (req, res) => {
-  res.json({ count: 0, results: aiProviderRepo.listSafe(getDb()) });
+const manageProviders = requirePermission("manage:providers");
+
+function providerFields(input: unknown, existing?: ReturnType<typeof aiProviderRepo.getFullRow>) {
+  const update = (input ?? {}) as Record<string, unknown>;
+  const name = update.name === undefined ? existing?.name : update.name;
+  const model = update.model === undefined ? existing?.model : update.model;
+  const base = update.base_url === undefined ? existing?.base_url : update.base_url;
+  const is_active = update.is_active === undefined ? existing?.is_active ?? true : update.is_active;
+  const secret_id = update.no_auth === true ? null : update.secret_id === undefined ? existing?.secret_id : update.secret_id;
+  if (typeof name !== "string" || !name.trim() || name.length > 160 || typeof model !== "string" || !model.trim()
+    || model.length > 240 || typeof base !== "string" || base.length > 2048 || typeof is_active !== "boolean"
+    || !(secret_id === null || (typeof secret_id === "string" && secretRepo.findById(getDb(), secret_id)))) return;
+  try {
+    const url = new URL(base.trim());
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) return;
+    return { name: name.trim(), model: model.trim(), base_url: base.trim(), secret_id, is_active };
+  } catch { return; }
+}
+
+const invalidProvider = { error: "Enter a provider name, HTTP(S) base URL, model, and vault secret or select no authentication.", code: "VALIDATION_ERROR" };
+const missingProvider = { error: "Provider not found.", code: "NOT_FOUND" };
+
+router.get("/providers", manageProviders, (_req, res) => {
+  const results = aiProviderRepo.listSafe(getDb());
+  res.json({ count: results.length, results });
 });
 
-router.post("/providers", requirePermission("manage:providers"), (req, res) => {
-  const { name, base_url, model, secret_id, no_auth, is_active } = req.body ?? {};
-  if (!name || !base_url || !model) {
-    res.status(400).json({ error: "name, base_url and model are required", code: "VALIDATION_ERROR" }); return;
-  }
-  if (!secret_id && !no_auth) {
-    res.status(400).json({ error: "Provide secret_id (vault reference) or set no_auth: true for local/open models", code: "VALIDATION_ERROR" }); return;
-  }
-  try {
-    const provider = aiProviderRepo.create(getDb(), { name, base_url, model, secret_id: no_auth ? null : secret_id, is_active, created_by: (req as any).dashboardUser?.id });
-    refreshToolRegistry();
-    res.status(201).json(provider);
-  } catch (e: any) {
-    if (e.message?.includes("not found in vault")) { res.status(400).json({ error: e.message, code: "SECRET_NOT_FOUND" }); return; }
-    res.status(500).json({ error: e.message ?? "Internal server error", code: "INTERNAL_ERROR" });
-  }
+router.post("/providers", manageProviders, (req, res) => {
+  const fields = providerFields(req.body);
+  if (!fields) return void res.status(400).json(invalidProvider);
+  const provider = aiProviderRepo.create(getDb(), { ...fields, created_by: req.dashboardUser?.id });
+  refreshToolRegistry();
+  res.status(201).json(provider);
 });
 
-router.put("/providers/:id", requirePermission("manage:providers"), (req, res) => {
-  const { name, base_url, model, secret_id, is_active } = req.body ?? {};
-  try {
-    const updated = aiProviderRepo.update(getDb(), String(req.params["id"]), { name, base_url, model, secret_id, is_active });
-    if (!updated) { res.status(404).json({ error: "Not found", code: "NOT_FOUND" }); return; }
+router.put("/providers/:id", manageProviders, (req, res) => {
+  const db = getDb();
+  const existing = aiProviderRepo.getFullRow(db, String(req.params.id));
+  if (!existing) return void res.status(404).json(missingProvider);
+  // A status-only update leaves the stored connection configuration intact.
+  if (typeof req.body?.is_active === "boolean" && Object.keys(req.body).length === 1) {
+    const updated = aiProviderRepo.update(db, existing.id, { is_active: req.body.is_active });
     refreshToolRegistry();
-    res.json(updated);
-  } catch (e: any) {
-    if (e.message?.includes("not found in vault")) { res.status(400).json({ error: e.message, code: "SECRET_NOT_FOUND" }); return; }
-    res.status(500).json({ error: e.message ?? "Internal server error", code: "INTERNAL_ERROR" });
+    return void res.json(updated);
+  }
+  const fields = providerFields(req.body, existing);
+  if (!fields) return void res.status(400).json(invalidProvider);
+  const updated = aiProviderRepo.update(db, existing.id, fields);
+  refreshToolRegistry();
+  res.json(updated);
+});
+
+router.post("/providers/models", manageProviders, async (req, res) => {
+  res.set("Cache-Control", "no-store").json(await discoverModels("llm", req.body));
+});
+
+router.post(["/providers/test", "/providers/:id/test"], manageProviders, async (req, res) => {
+  const existing = req.params.id ? aiProviderRepo.getFullRow(getDb(), String(req.params.id)) : undefined;
+  if (req.params.id && !existing) return void res.status(404).json(missingProvider);
+  const fields = providerFields(req.body, existing);
+  if (!fields) return void res.status(400).json(invalidProvider);
+  const started = performance.now();
+  try {
+    const reply = await chatCompletion({ ...fields, id: existing?.id ?? "test" },
+      [{ role: "user", content: "Reply with OK." }], undefined, 10_000, { purpose: "connection_test" });
+    if (!reply.content?.trim()) throw new Error("The model returned no text.");
+    res.json({ ok: true, latency_ms: Math.round(performance.now() - started),
+      model: reply.model ?? fields.model, message: "The configured model returned a response." });
+  } catch (error) {
+    res.json({ ok: false, latency_ms: Math.round(performance.now() - started),
+      message: error instanceof Error ? error.message : "The model test failed." });
   }
 });
 
@@ -67,6 +111,7 @@ router.get("/bots/:id", requirePermission("manage:providers"), (req, res) => {
 });
 
 router.post("/bots", requirePermission("manage:providers"), async (req, res) => {
+  if (!allowsAgents("publish")) return void res.status(403).json({ error: "An Agents or Browser Voice license is required to create an agent.", code: "LICENSE_REQUIRED" });
   const { name } = req.body ?? {};
   if (!name?.trim()) { res.status(400).json({ error: "name is required", code: "VALIDATION_ERROR" }); return; }
   try {
@@ -79,7 +124,7 @@ router.post("/bots", requirePermission("manage:providers"), async (req, res) => 
 
 router.put("/bots/:id", requirePermission("manage:providers"), (req, res) => {
   const id = String(req.params["id"]);
-  const { is_active, allowed_app_ids, allowed_provider_ids, app_permissions, rules, persona, limits } = req.body ?? {};
+  const { is_active, allowed_provider_ids, app_permissions, rules, persona, limits } = req.body ?? {};
 
   // ── active toggle ────────────────────────────────────────────────────────────
   if (is_active !== undefined) {
@@ -99,7 +144,6 @@ router.put("/bots/:id", requirePermission("manage:providers"), (req, res) => {
       if (!updated) { res.status(404).json({ error: "Not found", code: "NOT_FOUND" }); return; }
       res.json(updated);
     } catch (e: any) {
-      if (e.code === "APP_ALREADY_ASSIGNED") { res.status(409).json({ error: e.message, code: e.code }); return; }
       res.status(500).json({ error: e.message ?? "Internal server error", code: "INTERNAL_ERROR" });
     }
     return;
@@ -155,7 +199,6 @@ router.put("/bots/:id/apps/:appId/permissions", requirePermission("manage:provid
     if (!updated) { res.status(404).json({ error: "Not found", code: "NOT_FOUND" }); return; }
     res.json(updated);
   } catch (e: any) {
-    if (e.code === "APP_ALREADY_ASSIGNED") { res.status(409).json({ error: e.message, code: e.code }); return; }
     res.status(500).json({ error: e.message ?? "Internal server error", code: "INTERNAL_ERROR" });
   }
 });
@@ -191,6 +234,7 @@ router.get("/bots/:id/export", requirePermission("manage:providers"), (req, res)
 });
 
 router.post("/bots/import", requirePermission("manage:providers"), async (req, res) => {
+  if (!allowsAgents("publish")) return void res.status(403).json({ error: "An Agents or Browser Voice license is required to create an agent.", code: "LICENSE_REQUIRED" });
   const { payload } = req.body ?? {};
   if (!payload || payload.export_version !== "1") {
     res.status(400).json({ error: "Unsupported or missing export_version — only version 1 is supported", code: "UNSUPPORTED_EXPORT_VERSION" });

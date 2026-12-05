@@ -148,6 +148,69 @@
       "when": 1792571157968,
       "tag": "0020_org_appearance",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1792571157969,
+      "tag": "0021_agent_registry",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1792571157970,
+      "tag": "0022_entitlements_and_voice",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1792571157971,
+      "tag": "0023_activity",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1792571157972,
+      "tag": "0024_activity_timings",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1792571157973,
+      "tag": "0025_request_logging",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1792571157974,
+      "tag": "0026_logging_rule_sets",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "6",
+      "when": 1792571157975,
+      "tag": "0027_knowledge_import_provider_controls",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "6",
+      "when": 1792571157976,
+      "tag": "0028_voice_session_language",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1792571157977,
+      "tag": "0029_knowledge_approval",
+      "breakpoints": true
     }
   ]
 }

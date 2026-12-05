@@ -7,16 +7,20 @@
  * can redirect to login.
  */
 
+type RequestOptions = { signal?: AbortSignal; quiet?: boolean };
+
 async function request<T = unknown>(
   method: string,
   path: string,
-  body?: unknown
+  body?: unknown,
+  options?: RequestOptions,
 ): Promise<T> {
   try {
   const res = await fetch(path, {
     method,
     headers: { "Content-Type": "application/json" },
     credentials: "include",
+    signal: options?.signal,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 
@@ -33,14 +37,14 @@ async function request<T = unknown>(
   if (res.status === 204) return undefined as T;
   return await res.json() as T;
   } catch(error) {
-    window.dispatchEvent(new CustomEvent("dashboard:toast",{detail:{message:String(error).replace(/^Error: /,""),tone:"danger",detail:"Request failed"}}));
+    if (!options?.quiet && !options?.signal?.aborted) window.dispatchEvent(new CustomEvent("dashboard:toast",{detail:{message:String(error).replace(/^Error: /,""),tone:"danger",detail:"Request failed"}}));
     throw error;
   }
 }
 
 export const api = {
-  get:  <T>(path: string)               => request<T>("GET",    path),
-  post: <T>(path: string, body: unknown) => request<T>("POST",   path, body),
-  put:  <T>(path: string, body: unknown) => request<T>("PUT",    path, body),
+  get:  <T>(path: string, options?: RequestOptions) => request<T>("GET", path, undefined, options),
+  post: <T>(path: string, body: unknown, options?: RequestOptions) => request<T>("POST", path, body, options),
+  put:  <T>(path: string, body: unknown, options?: RequestOptions) => request<T>("PUT", path, body, options),
   del:  <T>(path: string)               => request<T>("DELETE",  path),
 };

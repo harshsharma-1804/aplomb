@@ -66,7 +66,8 @@ Key variables:
 | `UPSTREAM_HOST_ALLOWLIST` | Comma-separated list of allowed upstream hostnames |
 | `DB_PATH` | SQLite database file location |
 | `AUTH_MAX_FAILED_ATTEMPTS` / `AUTH_LOCKOUT_DURATION_MS` | Sign-in lockout policy |
-| `AI_ENABLED` | Enables the AI bot layer |
+| `AI_ENABLED` | Enables agent runtime routes |
+| `ORCH_LICENSE_PUBLIC_KEY` | Public key for signed self-hosted licenses |
 
 ---
 
@@ -87,3 +88,7 @@ orchestrator/
 ├── docker-compose.sqlite.yml   # Current stack: unified (:3004) or split services
 └── docker-compose.yml          # Legacy MongoDB/Redis stack (reference only)
 ```
+
+## Agent Platform
+
+See [Agent Platform setup](docs/agent-platform.md) for licenses, widget and API deployments, and the optional Relay voice runtime.

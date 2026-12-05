@@ -18,6 +18,8 @@ declare global {
 }
 
 const PERMISSIONS: Record<string, UserRole[]> = {
+  "manage:logging":        ["admin"],
+  "view:activity":         ["admin"],
   "view:any":              ["admin", "sub_admin", "viewer"],
   "test:endpoint":         ["admin", "sub_admin", "viewer"],
   "edit:endpoints":        ["admin", "sub_admin"],

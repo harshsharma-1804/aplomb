@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Embed test · Aplomb agent widget</title>
+  <link rel="stylesheet" href="/demo.css">
+</head>
+<body class="embed">
+  <main class="embed-main">
+    <p class="eyebrow"><a href="/">Agent test sites</a> · Embed test</p>
+    <h1>Embed an Aplomb agent</h1>
+    <p class="lead">Load any deployment on this page to check the widget, chat and voice from a different website than the gateway.
+      Add this site's address to the deployment's <strong>Allowed websites</strong> in Agent Registry → Deploy.</p>
+
+    <form class="embed-form" method="get">
+      <label>Deployment ID <input name="deployment" placeholder="ad_…" required></label>
+      <label>Gateway <input name="gateway" placeholder="http://localhost:3004"></label>
+      <label>Layout
+        <select name="layout">
+          <option value="floating">Floating launcher</option>
+          <option value="inline">Inline on the page</option>
+        </select>
+      </label>
+      <button class="button" type="submit">Load widget</button>
+    </form>
+
+    <section class="embed-status" id="status"></section>
+
+    <h2>Embed code</h2>
+    <pre class="code" id="snippet"></pre>
+
+    <h2>Inline widget</h2>
+    <div id="inline-widget" class="inline-widget"><p class="muted">Choose “Inline on the page” to show the widget here.</p></div>
+  </main>
+
+  <script src="/config.js"></script>
+  <script src="/widget-loader.js"></script>
+  <script>
+    (async function () {
+      const params = new URLSearchParams(location.search);
+      const form = document.querySelector(".embed-form");
+      const config = window.DEMO_CONFIG;
+      const deployment = params.get("deployment") || config.deployments.nilgiri || "";
+      form.deployment.value = deployment;
+      form.gateway.value = params.get("gateway") || config.gateway;
+      form.layout.value = params.get("layout") === "inline" ? "inline" : "floating";
+      const inline = form.layout.value === "inline";
+      const status = document.getElementById("status");
+      const gateway = form.gateway.value.replace(/\/+$/, "");
+
+      const attrs = [`async src="${gateway}/__ai/agents/widget.js"`, `data-deployment="${deployment || "ad_…"}"`];
+      if (inline) attrs.push('data-container="inline-widget"');
+      document.getElementById("snippet").textContent = (inline ? '<div id="inline-widget"></div>\n' : "") + `<script ${attrs.join(" ")}><\/script>`;
+
+      if (!deployment) {
+        status.innerHTML = "<p>Enter a deployment ID to start.</p>";
+        return;
+      }
+      const row = (label, value) => `<div><span>${label}</span><strong>${value}</strong></div>`;
+      try {
+        const response = await fetch(`${gateway}/__ai/agents/${encodeURIComponent(deployment)}/config`);
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          status.className = "embed-status bad";
+          const hint = body.code === "LICENSE_REQUIRED"
+            ? "Import a license with Agents (agent_chat) or Browser Voice in Tenant Settings → License & usage."
+            : response.status === 403 ? `Allowed websites must include <code>${location.origin}</code>.`
+            : response.status === 404 ? "Check the deployment ID, and that the deployment and its agent are active." : "";
+          status.innerHTML = `<p><strong>The gateway refused this page (${response.status}).</strong> ${body.error || ""}<br>${hint}</p>`;
+          return;
+        }
+        status.className = "embed-status ok";
+        status.innerHTML = row("Deployment", body.name) + row("Website", location.origin + " allowed")
+          + row("Chat", body.chat ? "on" : "off") + row("Voice", body.voice ? (body.voice_languages || []).join(", ") || "on" : "off")
+          + row("Access", body.access === "session" ? "signed-in users" : "public");
+      } catch (error) {
+        status.className = "embed-status bad";
+        // A refused website gets no CORS headers, so the browser reports it like a network error.
+        status.innerHTML = `<p><strong>No answer from ${gateway} for this page.</strong> Either Aplomb isn't running, or the
+          deployment's Allowed websites don't include <code>${location.origin}</code>.</p>`;
+        return;
+      }
+      if (inline) document.querySelector("#inline-widget .muted")?.remove();
+      window.demoWidget(null, inline ? { container: "inline-widget" } : undefined);
+    })();
+  </script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, uniqueIndex, index } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, uniqueIndex, index, primaryKey } from "drizzle-orm/sqlite-core";
 
 // ── organizations ─────────────────────────────────────────────────────────────
 // Single row — the tenant identity for this instance (SaaS VM or self-hosted).
@@ -210,6 +210,7 @@ export const ai_bots = sqliteTable("ai_bots", {
   id:            text("id").primaryKey(),
   name:          text("name").notNull(),
   api_key_hash:  text("api_key_hash").notNull(),
+  legacy_access: integer("legacy_access", { mode: "boolean" }).notNull().default(false),
   is_active:     integer("is_active", { mode: "boolean" }).notNull().default(true),
   // Deny-by-default bindings — empty = no access until admin assigns
   allowed_app_ids:      text("allowed_app_ids").notNull().default("[]"),
@@ -239,9 +240,14 @@ export const ai_tool_calls = sqliteTable("ai_tool_calls", {
   outcome:     text("outcome").notNull(),   // ok | tool_error | scope_violation | denied
   detail:      text("detail").default(""),
   latency_ms:  integer("latency_ms").default(0),
+  turn_id:     text("turn_id"),
+  source:      text("source").notNull().default("historical"),
+  app_id:      text("app_id"),
+  endpoint_id: text("endpoint_id"),
   created_at:  text("created_at").notNull(),
 }, (t) => [
   index("idx_ai_tool_calls_created").on(t.created_at),
+  index("ai_tool_calls_turn").on(t.turn_id, t.created_at),
 ]);
 
 // ── app_sessions ──────────────────────────────────────────────────────────────
@@ -460,3 +466,128 @@ export type MailSender       = typeof mail_senders.$inferSelect;
 export type NewMailSender    = typeof mail_senders.$inferInsert;
 export type MailRoute        = typeof mail_routes.$inferSelect;
 export type NewMailRoute     = typeof mail_routes.$inferInsert;
+
+export const ai_businesses = sqliteTable("ai_businesses", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull().unique(),
+});
+
+export const ai_agent_settings = sqliteTable("ai_agent_settings", {
+  agent_id: text("agent_id").primaryKey().references(() => ai_bots.id, { onDelete: "cascade" }),
+  business_id: text("business_id").references(() => ai_businesses.id, { onDelete: "restrict" }),
+  settings: text("settings").notNull(),
+});
+
+export const ai_knowledge_documents = sqliteTable("ai_knowledge_documents", {
+  id: text("id").primaryKey(),
+  business_id: text("business_id").references(() => ai_businesses.id, { onDelete: "cascade" }),
+  title: text("title").notNull(),
+  content: text("content").notNull(),
+  source_name: text("source_name"),
+  chunks: text("chunks"),
+  visibility: text("visibility", { enum: ["public", "authenticated"] }).notNull(),
+  approved_for_agents: integer("approved_for_agents", { mode: "boolean" }).notNull().default(false),
+  updated_at: text("updated_at"),
+}, table => [index("ai_knowledge_business").on(table.business_id, table.visibility)]);
+
+export const ai_speech_providers = sqliteTable("ai_speech_providers", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  kind: text("kind", { enum: ["stt", "tts"] }).notNull(),
+  driver: text("driver").notNull().default(""),
+  is_active: integer("is_active", { mode: "boolean" }).notNull().default(true),
+  base_url: text("base_url").notNull(),
+  model: text("model").notNull(),
+  secret_id: text("secret_id").references(() => secrets.id, { onDelete: "restrict" }),
+});
+
+export const ai_agent_deployments = sqliteTable("ai_agent_deployments", {
+  id: text("id").primaryKey(),
+  agent_id: text("agent_id").notNull().references(() => ai_bots.id, { onDelete: "cascade" }),
+  settings: text("settings").notNull(),
+}, table => [index("ai_deployments_agent").on(table.agent_id)]);
+
+export const ai_deployment_grants = sqliteTable("ai_deployment_grants", {
+  token_hash: text("token_hash").primaryKey(),
+  deployment_id: text("deployment_id").notNull().references(() => ai_agent_deployments.id, { onDelete: "cascade" }),
+  origin: text("origin").notNull(),
+  kind: text("kind", { enum: ["session", "verification"] }).notNull(),
+  subject: text("subject").notNull(),
+  expires_at: integer("expires_at").notNull(),
+}, table => [index("ai_grants_expiry").on(table.expires_at)]);
+
+export const installation_license = sqliteTable("installation_license", {
+  id: text("id").primaryKey().references(() => organization.id, { onDelete: "cascade" }),
+  token: text("token").notNull(),
+});
+
+export const monthly_usage = sqliteTable("monthly_usage", {
+  period: text("period").notNull(),
+  meter: text("meter").notNull(),
+  units: integer("units").notNull(),
+}, table => [primaryKey({ columns: [table.period, table.meter] })]);
+
+export const ai_voice_sessions = sqliteTable("ai_voice_sessions", {
+  id: text("id").primaryKey(),
+  deployment_id: text("deployment_id").notNull().references(() => ai_agent_deployments.id, { onDelete: "cascade" }),
+  origin: text("origin").notNull(),
+  app_session_id: text("app_session_id").references(() => app_sessions.id, { onDelete: "cascade" }),
+  verification_hash: text("verification_hash").references(() => ai_deployment_grants.token_hash, { onDelete: "set null" }),
+  language: text("language"),
+  expires_at: integer("expires_at").notNull(),
+  started_at: integer("started_at"),
+  usage_period: text("usage_period"),
+  charged_minutes: integer("charged_minutes").notNull().default(0),
+}, table => [index("ai_voice_expiry").on(table.expires_at)]);
+
+export const activity_events = sqliteTable("activity_events", {
+  id: text("id").primaryKey(),
+  kind: text("kind", { enum: ["api", "agent"] }).notNull(),
+  source: text("source").notNull(),
+  app_id: text("app_id"),
+  app_name: text("app_name"),
+  agent_id: text("agent_id"),
+  agent_name: text("agent_name"),
+  deployment_id: text("deployment_id"),
+  target: text("target").notNull(),
+  outcome: text("outcome").notNull(),
+  status: integer("status"),
+  duration_ms: integer("duration_ms").notNull(),
+  question: text("question"),
+  answer: text("answer"),
+  started_at: text("started_at"),
+  timing: text("timing").notNull().default("[]"),
+  response_ms: integer("response_ms"),
+  voice_session_id: text("voice_session_id"),
+  voice_outcome: text("voice_outcome"),
+  created_at: text("created_at").notNull(),
+}, table => [
+  index("activity_events_created").on(table.created_at, table.id),
+  index("activity_events_voice_session").on(table.voice_session_id, table.created_at),
+]);
+
+export const logging_policy = sqliteTable("logging_policy", {
+  id: integer("id").primaryKey(),
+  settings: text("settings").notNull(),
+});
+
+export const gateway_logs = sqliteTable("gateway_logs", {
+  id: text("id").primaryKey(),
+  request_id: text("request_id").notNull(),
+  category: text("category").notNull(),
+  direction: text("direction").notNull(),
+  target: text("target").notNull(),
+  method: text("method"),
+  status: integer("status"),
+  outcome: text("outcome").notNull(),
+  started_at: text("started_at").notNull(),
+  duration_ms: integer("duration_ms").notNull(),
+  rule_id: text("rule_id"),
+  rule_name: text("rule_name"),
+  detail: text("detail").notNull().default("{}"),
+}, t => [
+  index("idx_gateway_logs_time").on(t.started_at, t.id),
+  index("idx_gateway_logs_request").on(t.request_id, t.started_at),
+  index("idx_gateway_logs_category").on(t.category, t.started_at),
+  index("idx_gateway_logs_rule").on(t.rule_id, t.started_at, t.id),
+]);

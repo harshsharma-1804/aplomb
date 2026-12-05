@@ -124,8 +124,20 @@ export const config = {
     },
   },
 
+  licensing: {
+    publicKey: optional("ORCH_LICENSE_PUBLIC_KEY", ""),
+    publicKeyFile: optional("ORCH_LICENSE_PUBLIC_KEY_FILE", ""),
+    issuerUrl: optional("ORCH_LICENSE_ISSUER_URL", ""),
+  },
+
+  relay: {
+    url: optional("ORCH_RELAY_URL", ""),
+    token: optional("ORCH_RELAY_TOKEN", ""),
+    iceServers: optional("ORCH_RELAY_BROWSER_ICE_SERVERS", "[]"),
+  },
+
   telemetry: {
-    // TTL for request_logs time-series collection in seconds (default 30 days)
+    // Retention for Activity events in seconds (default 30 days)
     logRetentionSeconds: optionalNumber("LOG_RETENTION_SECONDS", 30 * 24 * 60 * 60),
   },
 

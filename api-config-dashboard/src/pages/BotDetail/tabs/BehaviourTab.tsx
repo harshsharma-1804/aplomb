@@ -1,9 +1,11 @@
 import { Plus, Info, ArrowUp, ArrowDown, X } from "lucide-react";
 import { usePageSave } from "../../../components/PageSave";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { AGENT_ADMIN, type AgentBehaviour, type AgentSettings, type LanguageSettings } from "../../../api/agents";
+import { agentLanguages, languageName } from "./agentVoice";
 import { api } from "../../../api/client";
 import type { AiBot } from "../../../api/types";
-import { Card, SectionHead, Btn, Field, inputStyle, ErrorBanner, C } from "../../../components";
+import { Card, SectionHead, Btn, Field, inputStyle, ErrorBanner, Spinner, C } from "../../../components";
 
 interface Props { bot: AiBot; onUpdated: (b: AiBot) => void; readonly: boolean; }
 
@@ -13,21 +15,36 @@ export function BehaviourTab({ bot, onUpdated, readonly }: Props) {
   const [newRule, setNewRule] = useState("");
   const [saving, setSaving]   = useState(false);
   const [error, setError]     = useState("");
-  const [saved, setSaved]     = useState(false);
+  const [behaviour, setBehaviour] = useState<AgentBehaviour>();
+  const [languages, setLanguages] = useState<LanguageSettings>();
+  const [language, setLanguage] = useState("");
+  const path = `${AGENT_ADMIN}/${bot._id}`;
 
-  usePageSave({persona,rules},save,{enabled:!readonly,disabled:saving});
+  usePageSave({ persona, rules, behaviour }, save, { enabled: !readonly, ready: Boolean(behaviour), disabled: saving });
+
+  useEffect(() => {
+    let current = true;
+    Promise.all([api.get<AgentSettings>(`${path}/settings`), api.get<AgentBehaviour>(`${path}/behaviour`)])
+      .then(([settings, result]) => {
+        if (!current) return;
+        const languages = agentLanguages(settings);
+        setBehaviour(result);
+        setLanguages(languages);
+        setLanguage(languages.default);
+      })
+      .catch(error => { if (current) setError(error.message); });
+    return () => { current = false; };
+  }, [path]);
 
   function addRule() {
     const trimmed = newRule.trim();
     if (!trimmed || rules.length >= 20) return;
     setRules([...rules, trimmed]);
     setNewRule("");
-    setSaved(false);
   }
 
   function removeRule(i: number) {
     setRules(rules.filter((_, idx) => idx !== i));
-    setSaved(false);
   }
 
   function moveRule(i: number, dir: -1 | 1) {
@@ -36,39 +53,62 @@ export function BehaviourTab({ bot, onUpdated, readonly }: Props) {
     if (j < 0 || j >= next.length) return;
     [next[i], next[j]] = [next[j]!, next[i]!];
     setRules(next);
-    setSaved(false);
   }
 
   async function save() {
-    setSaving(true); setError(""); setSaved(false);
+    setSaving(true); setError("");
     try {
-      const d = await api.put<AiBot>(`/__config/admin/ai/bots/${bot._id}`, { rules, persona });
-      onUpdated(d);
-      setSaved(true);
+      const result = await api.put<{ bot: AiBot }>(`${path}/behaviour`, { rules, persona, behaviour });
+      onUpdated(result.bot);
     } catch (e) { setError(String(e)); throw e; }
     finally { setSaving(false); }
   }
+
+  if (!behaviour || !languages) return error ? <ErrorBanner message={error} /> : <Spinner />;
+  const disabled = readonly || saving;
+  const openings = [
+    ["greeting", "Greeting"],
+    ["ai_disclosure", "AI disclosure"],
+    ["recording_disclosure", "Recording disclosure (voice only)"],
+  ] as const;
 
   return (
     <div className="app-behaviour-grid">
       {error && <ErrorBanner message={error} />}
 
-      {/* Persona */}
       <Card>
-        <SectionHead
-          title="Custom Persona / Identity"
-          action={!readonly ? <Btn size="sm" pageSave onClick={save} disabled={saving}>{saving ? "Saving…" : saved ? "Saved ✓" : "Save"}</Btn> : undefined}
-        />
-        <div style={{ padding: 16 }}>
-          <Field label="Instructions / Persona" hint="Replaces the default 'You are an API assistant…' opener. Describe who the bot is and what it specialises in. Leave blank to use the default.">
-            <textarea
-              style={{ ...inputStyle, resize: "vertical", minHeight: 80 }}
-              value={persona}
-              onChange={e => { setPersona(e.target.value); setSaved(false); }}
-              placeholder="You are a health insurance assistant for Acme Insurance. You help members understand their policies and claims. Keep answers concise and friendly."
-              disabled={readonly}
-            />
+        <SectionHead title="Persona and instructions" />
+        <div className="ui-card__body ui-stack">
+          <Field label="Identity" hint="Describe who the agent is and what it helps with.">
+            <textarea style={{ ...inputStyle, resize: "vertical", minHeight: 80 }} maxLength={2000} value={persona}
+              onChange={event => setPersona(event.target.value)}
+              placeholder="You are the member support assistant for Acme Insurance." disabled={disabled} />
           </Field>
+          <Field label="Speaking style" hint="Set the tone and level of detail for chat and voice.">
+            <textarea style={{ ...inputStyle, resize: "vertical" }} value={behaviour.style} maxLength={500} disabled={disabled}
+              onChange={event => setBehaviour({ ...behaviour, style: event.target.value })} placeholder="Use plain language and short sentences." />
+          </Field>
+          <Field label="Response instructions" hint="Describe how the agent should handle questions or carry out a task.">
+            <textarea style={{ ...inputStyle, resize: "vertical", minHeight: 80 }} value={behaviour.instructions} maxLength={5000} disabled={disabled}
+              onChange={event => setBehaviour({ ...behaviour, instructions: event.target.value })} />
+          </Field>
+        </div>
+      </Card>
+
+      <Card>
+        <SectionHead title="Greeting and disclosures" />
+        <div className="ui-card__body ui-stack">
+          <p className="ui-hint">The agent opens with the AI disclosure, voice recording disclosure, and greeting you configure. Any field can be left blank.</p>
+          <Field label="Opening language">
+            <select className="ui-select" value={language} onChange={event => setLanguage(event.target.value)}>
+              {languages.options.map(code => <option key={code} value={code}>{languageName(code)}</option>)}
+            </select>
+          </Field>
+          {openings.map(([key, label]) => <Field key={key} label={label}
+            hint={key === "recording_disclosure" ? "Use this to disclose recording configured for the channel." : undefined}>
+            <textarea style={{ ...inputStyle, resize: "vertical" }} maxLength={280} value={behaviour[key][language] ?? ""} disabled={disabled}
+              onChange={event => setBehaviour({ ...behaviour, [key]: { ...behaviour[key], [language]: event.target.value } })} />
+          </Field>)}
         </div>
       </Card>
 
@@ -76,7 +116,6 @@ export function BehaviourTab({ bot, onUpdated, readonly }: Props) {
       <Card>
         <SectionHead
           title={`Guardrail Rules (${rules.length}/20)`}
-          action={!readonly ? <Btn size="sm" pageSave onClick={save} disabled={saving}>{saving ? "Saving…" : saved ? "Saved ✓" : "Save"}</Btn> : undefined}
         />
         <div className="ui-card__body"><div className="ui-callout ui-callout--neutral"><Info/><span><strong>These are soft instructions</strong>, injected as the highest-priority section of the system prompt. For hard enforcement use the Limits tab.</span></div></div>
 

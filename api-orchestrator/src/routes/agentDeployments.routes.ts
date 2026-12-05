@@ -1,0 +1,574 @@
+import { configuredLanguages, languageCode, localizedText } from "../ai/agentVoiceSettings.js";
+import { ActivityTrace, readVoiceStart, readVoiceCompletion } from "../activity/timing.js";
+import { activityRepo, recordActivity } from "../db/repos/activityRepo.js";
+import { randomBytes } from "node:crypto";
+import { Router, type Request, type Response } from "express";
+import { retrieveAgentKnowledge } from "../ai/agentKnowledge.js";
+import {
+  authenticRelay, browserIceServers, chargeVoiceSession, createVoiceSession, endVoiceSession, findVoiceSession,
+  voiceRoutes, relayConfigured, relayRequest, relaySpeechSettings, verifiedVoiceResource,
+} from "../ai/relayVoice.js";
+import { allowsAgents, allowsFeature, meterUsage } from "../licensing/entitlements.js";
+import { type BotChatMessage } from "../ai/chatAgent.js";
+import { observeRejectedTurn, runObservedAgentTurn } from "../ai/observedAgent.js";
+import { getTools, getToolsForBot, type ToolDef } from "../ai/toolRegistry.js";
+import { executeTool, type ToolPolicy } from "../ai/toolExecutor.js";
+import { resolveSessionForRequest } from "../auth/appSessionAuth.js";
+import { getAllApps } from "../cache/appCache.js";
+import { config } from "../config/appConfig.js";
+import { getDb } from "../db/client.js";
+import { agentRegistryRepo } from "../db/repos/agentRegistryRepo.js";
+import { aiBotRepo } from "../db/repos/aiBotRepo.js";
+import { appRepo } from "../db/repos/appRepo.js";
+import { appSessionRepo, hashUa, resolveSessionConfig, type SessionPrincipal } from "../db/repos/appSessionRepo.js";
+import { agentWidget } from "../ai/agentWidget.js";
+import { answerIntake, beginIntake, finishIntake, intakeOpening, intakeSession, type AgentIntake } from "../ai/agentIntake.js";
+import { intakeVerificationArgs, intakeVerificationTool, mappedVerificationResult } from "../ai/intakeVerification.js";
+
+type Deployment = NonNullable<ReturnType<typeof agentRegistryRepo.deployment>>;
+type Bot = NonNullable<ReturnType<typeof aiBotRepo.findById>>;
+const voiceTurns = new Set<string>();
+const router = Router();
+const windows = new Map<string, { until: number; count: number }>();
+const unavailable = { error: "Agent deployment unavailable.", code: "NOT_FOUND" };
+const intakeRequired = { error: "Complete the agent’s intake before continuing.", code: "INTAKE_REQUIRED" };
+
+function intakeScope(deployment: Deployment, intake: AgentIntake, origin: string, principal: SessionPrincipal | null, channel: "chat" | "voice") {
+  return { deployment: deployment.id, origin, subject: principal?.sessionId ?? "",
+    verifier: intake.verification?.endpoint_id ?? deployment.verifier_endpoint_id, channel };
+}
+
+function rateLimit(key: string, limit: number, windowMs = 60_000) {
+  const now = Date.now();
+  for (const [id, bucket] of windows) if (bucket.until <= now) windows.delete(id);
+  const bucket = windows.get(key);
+  if (bucket) return ++bucket.count <= limit;
+  if (windows.size >= 10_000) return false;
+  windows.set(key, { until: now + windowMs, count: 1 });
+  return true;
+}
+
+function subject(req: Request, deployment: Deployment) {
+  if (!deployment.auth_app_id) return null;
+  const app = getAllApps().find(row => row.id === deployment.auth_app_id && row.status === "active");
+  if (!app || !app.auth_required || !["session", "both"].includes(app.auth_mode)) return null;
+  const db = getDb();
+  const authorization = req.get("Authorization");
+  if (authorization) {
+    const token = /^Bearer (\S+)$/i.exec(authorization)?.[1];
+    const grant = token && agentRegistryRepo.grant(db, deployment.id, req.get("Origin") ?? "", "session", token);
+    const principal = grant && appSessionRepo.findValid(db, grant.subject, app.id);
+    if (!principal) return null;
+    const sessionConfig = resolveSessionConfig(app);
+    if (sessionConfig.ua_enforce === "enforce" && hashUa(req.get("User-Agent") ?? "") !== principal.uaHash) return null;
+    appSessionRepo.touch(db, principal.sessionId, sessionConfig, null);
+    return principal;
+  }
+  const result = resolveSessionForRequest(req, app);
+  return result.ok ? result.principal : null;
+}
+
+function selectTools(deployment: Deployment, bot: Bot, signedIn: boolean, resourceId?: string) {
+  const db = getDb();
+  const settings = agentRegistryRepo.settings(db, deployment.agent_id);
+  const bindings = new Map(settings.tools.map(binding => [binding.endpoint_id, binding]));
+  const appPermissions = bot.app_permissions;
+  const endpoints = new Set<string>();
+  const guestEndpoints = new Set<string>();
+  const resources = new Map<string, { argument: string; subject: string }>();
+  const unavailableAccess = new Set<string>();
+  for (const tool of getToolsForBot(appPermissions)) {
+    const { app_id: appId, endpoint_id: endpointId } = tool._exec;
+    const binding = bindings.get(endpointId);
+    if (!binding) continue;
+    const app = appRepo.findById(db, appId);
+    if (!app?.ai_expose || app.status !== "active") continue;
+    const appRequiresSession = app.auth_required && ["session", "both"].includes(app.auth_mode);
+    if (!signedIn && (appRequiresSession || binding.access === "session")) {
+      unavailableAccess.add("session");
+      continue;
+    }
+    if (binding.access !== "session" && !appRequiresSession) {
+      guestEndpoints.add(endpointId);
+    } else if (appId !== deployment.auth_app_id && !tool.identity_args.length) {
+      continue;
+    }
+    if (binding.access === "verified") {
+      if (!resourceId) { unavailableAccess.add("verification"); continue; }
+      if (!Object.hasOwn(tool.parameters.properties, binding.resource_arg)) continue;
+      resources.set(endpointId, { argument: binding.resource_arg, subject: resourceId });
+    }
+    endpoints.add(endpointId);
+  }
+  const instructions = [];
+  if (unavailableAccess.has("session") && deployment.auth_app_id) {
+    instructions.push("If the user requests an action that requires a signed-in account, direct them to the sign-in control in the interface.");
+  }
+  if (unavailableAccess.has("verification") && deployment.verifier_endpoint_id) {
+    instructions.push("If the user needs to access or change an existing booking or other protected record, direct them to the verification control. Collect no verification codes in chat or voice.");
+  }
+  const policy: ToolPolicy = { endpoints, resources, guestEndpoints };
+  return { settings, appPermissions, policy, accessInstruction: instructions.join(" ") };
+}
+
+router.use((_req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  if (!config.ai.enabled) return void res.status(404).json(unavailable);
+  next();
+});
+
+router.get("/widget.js", (_req, res) => {
+  res.type("application/javascript").setHeader("Cache-Control", "public, max-age=300");
+  res.send(agentWidget);
+});
+
+router.get("/widget-preview.html", (_req, res) => {
+  res.type("html").set({
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; frame-src about: 'self'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+    "X-Frame-Options": "SAMEORIGIN",
+  }).send(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Widget preview</title><style>body{margin:14px;color-scheme:light}</style></head>
+<body><div id="preview"></div><script defer src="./widget.js" data-container="preview" data-widget-preview></script></body></html>`);
+});
+
+// Relay is the media runtime. Each turn comes back through the gateway, where
+// the live session, entitlement, knowledge, and endpoint policies are checked.
+router.post("/internal/voice/:sessionId/timing/:turnId", (req, res) => {
+  if (!authenticRelay(req.get("Authorization"))) return void res.status(401).json({ error: "Relay authentication required." });
+  const media = readVoiceCompletion(req.body);
+  if (!media) return void res.status(400).json({ error: "Invalid voice timings." });
+  if (!activityRepo.completeVoice(getDb(), req.params.sessionId, req.params.turnId, media)) {
+    return void res.status(404).json(unavailable);
+  }
+  res.sendStatus(204);
+});
+
+router.post("/internal/voice/:sessionId/:action", async (req, res) => {
+  const trace = new ActivityTrace(req.params.action === "turn" ? readVoiceStart(req.body?.media) : undefined);
+  const endRelayAuth = trace.start("authentication", "Relay service");
+  if (!authenticRelay(req.get("Authorization"))) {
+    endRelayAuth("error");
+    return void res.status(401).json({ error: "Relay authentication required." });
+  }
+  endRelayAuth();
+  const endRoute = trace.start("routing", "Voice deployment");
+  const session = findVoiceSession(req.params.sessionId);
+  const deployment = session && agentRegistryRepo.deployment(getDb(), session.deployment_id);
+  const bot = deployment && aiBotRepo.findById(getDb(), deployment.agent_id);
+  if (!session || !deployment?.active || !deployment.voice || !bot?.is_active
+    || !agentRegistryRepo.settings(getDb(), bot.id).voice || !allowsFeature("browser_voice")
+    || (session.origin && !deployment.origins.includes(session.origin))) {
+    return void res.status(404).json(unavailable);
+  }
+  endRoute();
+  if (req.params.action === "turn") {
+    observeRejectedTurn(res, trace, { channel: "voice", source: "relay",
+      deploymentId: deployment.id, voiceSessionId: session.id, agentId: bot.id, agentName: bot.name });
+  }
+  const endAuth = trace.start("authentication", "App session");
+  const app = deployment.auth_app_id && getAllApps().find(row =>
+    row.id === deployment.auth_app_id && row.status === "active" && row.auth_required
+    && ["session", "both"].includes(row.auth_mode));
+  const principal = session.app_session_id && app ? appSessionRepo.findValid(getDb(), session.app_session_id, app.id) : null;
+  if (!principal && (deployment.access === "session" || session.app_session_id)) {
+    endAuth("error");
+    return void res.status(401).json({ error: "The app session ended.", code: "AUTH_REQUIRED" });
+  }
+  endAuth(session.app_session_id ? "ok" : "skipped");
+  if (!["heartbeat", "turn", "intake"].includes(req.params.action)) return void res.status(404).json(unavailable);
+  const billed = trace.measure("entitlement", () => chargeVoiceSession(session.id));
+  if (!billed) {
+    return void res.status(429).json({ error: "Monthly browser voice limit reached.", code: "MONTHLY_LIMIT_REACHED" });
+  }
+  if (principal && app) appSessionRepo.touch(getDb(), principal.sessionId, resolveSessionConfig(app), null);
+  if (req.params.action === "heartbeat") return void res.sendStatus(204);
+
+  const settings = agentRegistryRepo.settings(getDb(), bot.id);
+  const intake = settings.intake;
+  const state = intake?.enabled ? intakeSession(session.id, intakeScope(deployment, intake, session.origin, principal, "voice"), intake) : undefined;
+  if (req.params.action === "intake") {
+    if (!intake?.enabled || !state) return void res.status(409).json(intakeRequired);
+    await submitIntake(req, res, deployment, bot, intake, state, session.language ?? configuredLanguages(settings).default);
+    return;
+  }
+  if (intake?.enabled && (state?.status !== "complete" || (intake.verify_record && !intakeVerificationTool(intake, deployment.verifier_endpoint_id)))) {
+    return void res.status(409).json(intakeRequired);
+  }
+
+  const input = req.body?.messages;
+  const endValidation = trace.start("validation", "Conversation messages");
+  if (!validMessages(input)) {
+    endValidation("error");
+    return void res.status(400).json({ error: "Invalid conversation messages." });
+  }
+  endValidation();
+  if (voiceTurns.has(session.id)) return void res.status(409).json({ error: "The previous voice turn is still completing." });
+  voiceTurns.add(session.id);
+  try {
+    const resource = intake?.enabled && intake.verify_record ? state?.resource : verifiedVoiceResource(session);
+    const result = await runDeploymentTurn(deployment, bot, input, principal, resource, "relay", trace, session.id, session.language ?? undefined);
+    if (!findVoiceSession(session.id) || (principal && !appSessionRepo.findValid(getDb(), principal.sessionId, principal.appId))) {
+      return void res.status(401).json({ error: "The app session ended.", code: "AUTH_REQUIRED" });
+    }
+    res.json({ message: result.messages.at(-1)?.message ?? "", turn_id: trace.id });
+  } catch (error) { providerError(res, error); }
+  finally { voiceTurns.delete(session.id); }
+});
+
+router.use("/:deploymentId", (req, res, next) => {
+  const deployment = agentRegistryRepo.deployment(getDb(), req.params.deploymentId);
+  const bot = deployment && aiBotRepo.findById(getDb(), deployment.agent_id);
+  if (!deployment?.active || !bot?.is_active) return void res.status(404).json(unavailable);
+  const origin = req.get("Origin");
+  res.vary("Origin");
+  if (origin) {
+    if (!deployment.origins.includes(origin)) return void res.status(403).json({ error: "This website is not allowed to use the deployment." });
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Agent-Verification");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  }
+  if (req.method === "OPTIONS") return void res.sendStatus(204);
+  if (!allowsAgents()) return void res.status(403).json({ error: "An Agents or Browser Voice license is required.", code: "LICENSE_REQUIRED" });
+  res.locals.deployment = deployment;
+  res.locals.bot = bot;
+  next();
+});
+
+function deploymentFrom(res: Response): Deployment {
+  return res.locals.deployment;
+}
+
+function limited(req: Request, res: Response, deployment: Deployment, action: string, limit = 30) {
+  const key = `${action}:${deployment.id}`;
+  if (rateLimit(`${key}:${req.ip ?? "unknown"}`, limit) && rateLimit(key, limit * 10)) return false;
+  res.status(429).json({ error: "Too many requests. Try again in a minute.", code: "RATE_LIMITED" });
+  return true;
+}
+
+function openingLines(settings: ReturnType<typeof agentRegistryRepo.settings>, deployment: Deployment, locale: string, voice: boolean) {
+  const behaviour = settings.behaviour;
+  const primary = configuredLanguages(settings).default;
+  const opening = [
+    localizedText(behaviour?.ai_disclosure, locale, primary),
+    voice ? localizedText(behaviour?.recording_disclosure, locale, primary) : "",
+    localizedText(behaviour?.greeting, locale, primary) || deployment.welcome,
+  ].filter(Boolean);
+  if (settings.intake?.enabled && (!settings.intake.verify_record || intakeVerificationTool(settings.intake, deployment.verifier_endpoint_id))) {
+    opening.push(...intakeOpening(settings.intake, locale, primary));
+  }
+  return opening;
+}
+
+router.get("/:deploymentId/config", (req, res) => {
+  const deployment = deploymentFrom(res);
+  const settings = agentRegistryRepo.settings(getDb(), deployment.agent_id);
+  const routes = voiceRoutes(settings);
+  res.json({
+    name: deployment.name, welcome: openingLines(settings, deployment, routes.languages.default, false).join(" "),
+    color: deployment.color, placement: deployment.placement, widget_design: deployment.widget_design ?? null,
+    widget_title: deployment.widget_title || deployment.name,
+    widget_subtitle: deployment.widget_subtitle ?? "AI assistant",
+    widget_launcher_text: deployment.widget_launcher_text || "",
+    widget_theme: deployment.widget_theme ?? "dark",
+    languages: routes.languages.options, default_language: routes.languages.default,
+    chat_language_selection: Boolean(settings.languages),
+    voice_languages: routes.options.map(option => option.code), default_voice_language: routes.default,
+    push_to_talk: routes.voice?.listening.pushToTalk ?? "off",
+    openings: Object.fromEntries(routes.languages.options.map(code => [code, openingLines(settings, deployment, code, false)])),
+    chat: deployment.chat && settings.chat && allowsFeature("agent_chat"),
+    voice: deployment.voice && routes.options.length > 0 && allowsFeature("browser_voice") && relayConfigured(),
+    ice_servers: deployment.voice && allowsFeature("browser_voice") ? browserIceServers() : [],
+    access: deployment.access, login_url: deployment.login_url, sign_in: Boolean(deployment.auth_app_id),
+    authenticated: Boolean(subject(req, deployment)),
+    verification: Boolean(deployment.verifier_endpoint_id), can_send_code: Boolean(deployment.challenge_endpoint_id),
+    intake: Boolean(settings.intake?.enabled),
+    intake_ready: !settings.intake?.enabled || !settings.intake.verify_record || Boolean(intakeVerificationTool(settings.intake, deployment.verifier_endpoint_id)),
+    intake_verifies_record: Boolean(settings.intake?.enabled && settings.intake.verify_record),
+  });
+});
+
+// Top-level popup exchanges a valid first-party app cookie for a short-lived,
+// origin-bound grant. Third-party cookie access is unnecessary after the exchange.
+router.get("/:deploymentId/authorize", (req, res) => {
+  const deployment = deploymentFrom(res);
+  const { origin, state } = req.query;
+  if (typeof origin !== "string" || !deployment.origins.includes(origin)
+    || typeof state !== "string" || !/^[a-f0-9]{32}$/.test(state) || !deployment.auth_app_id) {
+    return void res.status(400).json({ error: "Invalid authorization request." });
+  }
+  if (limited(req, res, deployment, "authorize", 15)) return;
+  const principal = subject(req, deployment);
+  const grant = principal ? agentRegistryRepo.mintGrant(getDb(), deployment.id, origin, "session", principal.sessionId) : null;
+  const nonce = randomBytes(18).toString("base64");
+  const payload = JSON.stringify({ type: "orchestrator-agent-auth", state, ...grant }).replace(/</g, "\\u003c");
+  res.setHeader("Cross-Origin-Opener-Policy", "unsafe-none");
+  res.setHeader("Content-Security-Policy", `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'none'`);
+  res.type("html").send(`<!doctype html><meta charset="utf-8"><title>Connect agent</title><p>You can close this window.</p><script nonce="${nonce}">window.opener?.postMessage(${payload},${JSON.stringify(origin)});window.close();</script>`);
+});
+
+async function runVerification(tool: ToolDef, bot: Bot, args: Record<string, unknown>) {
+  return executeTool(tool.name, args, {
+    botId: bot.id, botName: bot.name, userId: "",
+    appPermissions: { [tool._exec.app_id]: { read: false, write: true } },
+    policy: { endpoints: new Set([tool._exec.endpoint_id]), resources: new Map() }, workflow: true,
+  });
+}
+
+function verifiedResource(result: Awaited<ReturnType<typeof runVerification>>) {
+  const value = result.result as { verified?: unknown; resource_id?: unknown } | undefined;
+  return result.ok && value?.verified === true && typeof value.resource_id === "string"
+    && value.resource_id.length > 0 && value.resource_id.length <= 200 ? value.resource_id : undefined;
+}
+
+router.post("/:deploymentId/verification/:step", async (req, res) => {
+  const deployment = deploymentFrom(res);
+  const step = req.params.step;
+  const endpointId = step === "start" ? deployment.challenge_endpoint_id : step === "confirm" ? deployment.verifier_endpoint_id : null;
+  const tool = endpointId && getTools().find(candidate => candidate._exec.endpoint_id === endpointId);
+  if (!tool) return void res.status(404).json(unavailable);
+  if (limited(req, res, deployment, "verify", 10)) return;
+  if ((deployment.access === "session" || req.get("Authorization")) && !subject(req, deployment)) {
+    return void res.status(401).json({ error: "Sign in to continue.", code: "AUTH_REQUIRED" });
+  }
+  const reference = typeof req.body?.reference === "string" ? req.body.reference.trim() : "";
+  const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
+  if (!reference || reference.length > 160 || (step === "confirm" && (!code || code.length > 64))) {
+    return void res.status(400).json({ error: "Enter the reference and, when prompted, the verification code." });
+  }
+  const bot = res.locals.bot as NonNullable<ReturnType<typeof aiBotRepo.findById>>;
+  const result = await runVerification(tool, bot, { reference, ...(step === "confirm" ? { code } : {}) });
+  if (step === "start") return void res.json({ accepted: true });
+  const resource = verifiedResource(result);
+  if (!resource) {
+    return void res.status(403).json({ error: "Verification failed. Check the reference and code." });
+  }
+  // Ignore a success response from an endpoint that was replaced during the request.
+  const current = agentRegistryRepo.deployment(getDb(), deployment.id);
+  if (!current?.active || current.verifier_endpoint_id !== endpointId) return void res.status(404).json(unavailable);
+  res.json(agentRegistryRepo.mintGrant(getDb(), deployment.id, req.get("Origin") ?? "", "verification", resource));
+});
+
+function validMessages(input: unknown): input is BotChatMessage[] {
+  return Array.isArray(input) && input.length > 0 && input.length <= 30
+    && input.every(message => message && (message.from === "user" || message.from === "bot")
+      && typeof message.message === "string" && message.message.trim().length > 0 && message.message.length <= 5000)
+    && input.at(-1)?.from === "user";
+}
+
+function runDeploymentTurn(
+  deployment: Deployment, bot: Bot, input: BotChatMessage[], principal: SessionPrincipal | null,
+  resourceId: string | undefined, source: "browser" | "client" | "relay", trace: ActivityTrace, voiceSessionId?: string, language?: string,
+) {
+  const history = input.map(({ from, message }) => ({ from, to: from === "user" ? "bot" : "user", message }));
+  const { settings, appPermissions, policy, accessInstruction } = trace.measure(
+    "tool_selection", () => selectTools(deployment, bot, Boolean(principal), resourceId),
+  );
+  const voice = source === "relay";
+  return runObservedAgentTurn(history, principal?.sub ?? "", {
+    id: bot.id, name: bot.name, allowedProviderIds: bot.allowed_provider_ids, appPermissions,
+    rules: bot.rules, persona: bot.persona, limits: bot.limits, toolPolicy: policy,
+    behaviour: settings.behaviour, language,
+    accessInstruction: voice ? accessInstruction + " Respond in short, plain-text sentences for a live voice call." : accessInstruction,
+    knowledge: retrieveAgentKnowledge(getDb(), settings, history.at(-1)!.message, Boolean(principal), trace),
+    session: principal ? { appId: principal.appId, sub: principal.sub, email: principal.email } : undefined,
+  }, { channel: voice ? "voice" : "chat", source, deploymentId: deployment.id, trace, voiceSessionId,
+    appId: principal?.appId, appName: principal ? appRepo.findById(getDb(), principal.appId)?.name : undefined });
+}
+
+function providerError(res: Response, error: unknown) {
+  const unconfigured = (error as { code?: string }).code === "AI_NOT_CONFIGURED";
+  res.status(unconfigured ? 503 : 502).json({
+    error: unconfigured ? "The agent has no active language model." : "The agent could not complete this request.",
+    code: unconfigured ? "AI_NOT_CONFIGURED" : "AGENT_PROVIDER_ERROR",
+  });
+}
+
+function requestAccess(req: Request, res: Response, deployment: Deployment, trace: ActivityTrace) {
+  const endAuth = trace.start("authentication", "App session");
+  const principal = subject(req, deployment);
+  if (!principal && (deployment.access === "session" || req.get("Authorization"))) {
+    endAuth("error");
+    res.status(401).json({ error: "Sign in to continue.", code: "AUTH_REQUIRED" });
+    return null;
+  }
+  endAuth(deployment.auth_app_id ? "ok" : "skipped");
+  const token = req.get("X-Agent-Verification");
+  const endVerification = token ? trace.start("verification", "Record grant") : undefined;
+  const grant = token && deployment.verifier_endpoint_id
+    ? agentRegistryRepo.grant(getDb(), deployment.id, req.get("Origin") ?? "", "verification", token) : null;
+  endVerification?.(grant ? "ok" : "error");
+  if (token && !grant) {
+    res.status(401).json({ error: "Verify the booking or record again.", code: "VERIFICATION_REQUIRED" });
+    return null;
+  }
+  return { principal, grant: grant || null };
+}
+
+async function submitIntake(req: Request, res: Response, deployment: Deployment, bot: Bot, intake: AgentIntake,
+  state: NonNullable<ReturnType<typeof intakeSession>>, language: string) {
+  const tool = intake.verify_record ? intakeVerificationTool(intake, deployment.verifier_endpoint_id) : undefined;
+  if (intake.verify_record && !tool) return void res.status(503).json({ error: "Record verification is currently unavailable." });
+  const answer = req.body?.answer;
+  if (typeof answer !== "string" || !answer.trim() || answer.length > 5000) {
+    return void res.status(400).json({ error: "Enter an answer to the current question." });
+  }
+  if (state.busy) return void res.status(409).json({ error: "The previous answer is still processing." });
+  state.busy = true;
+  const fallback = configuredLanguages(agentRegistryRepo.settings(getDb(), bot.id)).default;
+  try {
+    const reply = await answerIntake(state, intake, answer, language, fallback, async answers => {
+      if (!tool) return;
+      try {
+        const result = await runVerification(tool, bot, intakeVerificationArgs(intake, answers));
+        const current = agentRegistryRepo.deployment(getDb(), deployment.id);
+        const currentIntake = agentRegistryRepo.settings(getDb(), bot.id).intake;
+        if (!current?.active || !result.ok || !currentIntake
+          || JSON.stringify(currentIntake) !== JSON.stringify(intake)
+          || (currentIntake.verification?.endpoint_id ?? current.verifier_endpoint_id) !== tool._exec.endpoint_id) return;
+        if (intake.verification) return mappedVerificationResult(result.result, intake.verification);
+        const resource = verifiedResource(result);
+        return resource ? { resource } : undefined;
+      } catch { return undefined; }
+    });
+    res.json(reply);
+  } finally { state.busy = false; }
+}
+
+router.post("/:deploymentId/intake", async (req, res) => {
+  const deployment = deploymentFrom(res);
+  const bot = res.locals.bot as Bot;
+  const settings = agentRegistryRepo.settings(getDb(), bot.id);
+  const intake = settings.intake;
+  if (!deployment.chat || !settings.chat || !intake?.enabled || !allowsFeature("agent_chat")) return void res.status(404).json(unavailable);
+  if (limited(req, res, deployment, "intake", 15)) return;
+  const access = requestAccess(req, res, deployment, new ActivityTrace());
+  if (!access) return;
+  const languages = configuredLanguages(settings);
+  const language = req.body?.language === undefined ? languages.default : languageCode(req.body.language);
+  if (!language || !languages.options.includes(language)) return void res.status(400).json({ error: "Choose a language configured for this agent." });
+  if (intake.verify_record && !intakeVerificationTool(intake, deployment.verifier_endpoint_id)) return void res.status(503).json({ error: "Record verification is currently unavailable." });
+  const scope = intakeScope(deployment, intake, req.get("Origin") ?? "", access.principal, "chat");
+  const token = req.body?.session_id;
+  const state = token === undefined ? beginIntake(scope, intake) : intakeSession(token, scope, intake);
+  if (!state) return void res.status(token === undefined ? 503 : 409).json({ error: "Start a new conversation to continue.", code: "INTAKE_EXPIRED" });
+  if (req.body?.answer === undefined && token === undefined) {
+    return void res.json({ session_id: state.id, status: state.status, message: intakeOpening(intake, language, languages.default).join(" ") });
+  }
+  await submitIntake(req, res, deployment, bot, intake, state, language);
+});
+
+router.post("/:deploymentId/chat", async (req, res) => {
+  const trace = new ActivityTrace();
+  const deployment = deploymentFrom(res);
+  const bot = res.locals.bot as Bot;
+  const source = req.get("Origin") || req.get("Sec-Fetch-Mode") ? "browser" : "client";
+  observeRejectedTurn(res, trace, { channel: "chat", source,
+    deploymentId: deployment.id, agentId: bot.id, agentName: bot.name });
+  const settings = agentRegistryRepo.settings(getDb(), deployment.agent_id);
+  if (!deployment.chat || !settings.chat || !allowsFeature("agent_chat")) return void res.status(404).json(unavailable);
+  if (limited(req, res, deployment, "chat")) return;
+  const access = requestAccess(req, res, deployment, trace);
+  if (!access) return;
+  const intake = settings.intake;
+  const state = intake?.enabled ? intakeSession(req.body?.intake_session,
+    intakeScope(deployment, intake, req.get("Origin") ?? "", access.principal, "chat"), intake) : undefined;
+  if (intake?.enabled && (state?.status !== "complete" || (intake.verify_record && !intakeVerificationTool(intake, deployment.verifier_endpoint_id)))) {
+    return void res.status(409).json(intakeRequired);
+  }
+  const input = req.body?.messages;
+  const endValidation = trace.start("validation", "Conversation messages");
+  if (!validMessages(input)) {
+    endValidation("error");
+    return void res.status(400).json({ error: "Send up to 30 user or agent messages, ending with a user message." });
+  }
+  const languages = configuredLanguages(settings);
+  const language = req.body?.language === undefined ? settings.languages?.default : languageCode(req.body.language);
+  if (req.body?.language !== undefined && (!language || !languages.options.includes(language))) {
+    endValidation("error");
+    return void res.status(400).json({ error: "Choose a language configured for this agent." });
+  }
+  endValidation();
+  if (!trace.measure("entitlement", () => meterUsage(getDb(), "agent_turns"))) {
+    return void res.status(429).json({ error: "Monthly agent turn limit reached.", code: "MONTHLY_LIMIT_REACHED" });
+  }
+  try {
+    const resource = intake?.enabled && intake.verify_record ? state?.resource : access.grant?.subject;
+    const result = await runDeploymentTurn(deployment, bot, input, access.principal, resource, source, trace, undefined, language);
+    res.json({ messages: result.messages });
+  } catch (error) { providerError(res, error); }
+});
+
+router.post("/:deploymentId/voice", async (req, res) => {
+  const trace = new ActivityTrace();
+  const deployment = deploymentFrom(res);
+  const bot = res.locals.bot as Bot;
+  const source = req.get("Origin") || req.get("Sec-Fetch-Mode") ? "browser" : "client";
+  res.once("finish", () => recordActivity(getDb(), {
+    kind: "api", source, target: "POST WebRTC offer", agent_id: bot.id, agent_name: bot.name,
+    deployment_id: deployment.id, status: res.statusCode, duration_ms: trace.elapsed(),
+    outcome: res.statusCode < 400 ? "ok" : "error",
+  }, trace));
+  const settings = agentRegistryRepo.settings(getDb(), deployment.agent_id);
+  if (!deployment.voice || !settings.voice || !allowsFeature("browser_voice")) return void res.status(404).json(unavailable);
+  if (!relayConfigured()) return void res.status(503).json({ error: "The Relay voice runtime is unavailable." });
+  const routes = voiceRoutes(settings);
+  if (!routes.options.length) return void res.status(503).json({ error: "No voice languages have active speech providers." });
+  if (limited(req, res, deployment, "voice", 15)) return;
+  const access = requestAccess(req, res, deployment, trace);
+  if (!access) return;
+  const { type, sdp } = req.body ?? {};
+  const endValidation = trace.start("validation", "WebRTC offer");
+  if (type !== "offer" || typeof sdp !== "string" || !sdp.startsWith("v=0") || sdp.length > 75000) {
+    endValidation("error");
+    return void res.status(400).json({ error: "Send a WebRTC SDP offer." });
+  }
+  const language = req.body?.language === undefined ? routes.default : languageCode(req.body.language);
+  const route = routes.options.find(option => option.code === language);
+  if (!route) {
+    endValidation("error");
+    return void res.status(400).json({ error: "Choose an available voice language.", code: "VOICE_LANGUAGE_REQUIRED" });
+  }
+  endValidation();
+  const voiceSession = createVoiceSession({
+    deployment_id: deployment.id, origin: req.get("Origin") ?? "", language: route.code,
+    app_session_id: access.principal?.sessionId ?? null, verification_hash: access.grant?.token_hash ?? null,
+  });
+  const intake = settings.intake;
+  if (intake?.enabled && ((intake.verify_record && !intakeVerificationTool(intake, deployment.verifier_endpoint_id)) || !beginIntake(
+    intakeScope(deployment, intake, voiceSession.origin, access.principal, "voice"), intake, voiceSession.id,
+  ))) {
+    endVoiceSession(voiceSession.id);
+    return void res.status(503).json({ error: "Call intake is currently unavailable." });
+  }
+  try {
+    const response = await trace.measureAsync("upstream", () => relayRequest("/orchestrator/offer", "POST", {
+      session_id: voiceSession.id, sdp, type, welcome: openingLines(settings, deployment, route.code, true).join(" "), name: deployment.name,
+      widget_events: req.body?.widget_events === true,
+      intake: Boolean(intake?.enabled),
+      speech: relaySpeechSettings(routes, route),
+    }), "Relay signaling");
+    const answer = await response.json() as { type?: string; sdp?: string };
+    if (!response.ok || answer.type !== "answer" || typeof answer.sdp !== "string") throw new Error("Invalid voice runtime answer");
+    res.json({ type: answer.type, sdp: answer.sdp, session_id: voiceSession.id });
+  } catch {
+    finishIntake(voiceSession.id);
+    endVoiceSession(voiceSession.id);
+    res.status(502).json({ error: "The Relay voice runtime could not start the call." });
+  }
+});
+
+router.delete("/:deploymentId/voice/:sessionId", async (req, res) => {
+  const deployment = deploymentFrom(res);
+  const session = findVoiceSession(req.params.sessionId);
+  if (!session || session.deployment_id !== deployment.id || session.origin !== (req.get("Origin") ?? "")
+    || (session.app_session_id && subject(req, deployment)?.sessionId !== session.app_session_id)) {
+    return void res.status(404).json(unavailable);
+  }
+  endVoiceSession(session.id);
+  finishIntake(session.id);
+  try { await relayRequest(`/orchestrator/session/${session.id}`, "DELETE"); } catch { /* Relay also checks session liveness. */ }
+  res.sendStatus(204);
+});
+
+export default router;

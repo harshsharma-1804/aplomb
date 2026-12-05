@@ -1,3 +1,4 @@
+import { allowsAgents } from "../../licensing/entitlements.js";
 import { param } from "../../utils/params.js";
 import { Router } from "express";
 import { randomBytes } from "crypto";
@@ -375,8 +376,7 @@ router.delete("/:id/users/:userId", requirePermission("manage:apps"), (req, res)
 //   include = comma-separated list of "endpoints","scripts","bots"  (default: endpoints,scripts)
 //   env     = "none" | "keys" | "values"                            (default: "keys")
 //
-// "bots" includes the AI bot(s) bound to this app (one bot per app by uniqueness
-// rule) plus the AI provider definitions those bots reference. Provider API keys
+// "bots" includes all AI bots bound to this app and their AI provider definitions. Provider API keys
 // live in the secret vault — they are NEVER exported; providers export with the
 // secret NAME and the import links (or asks for) the secret on the target.
 
@@ -462,7 +462,7 @@ router.get("/:id/export", requirePermission("export:app"), (req, res) => {
   // ── Bots + AI providers (shared bot transfer format) ───────────────────────
   let botBundle: ReturnType<typeof buildBotBundle> | null = null;
   if (include.has("bots")) {
-    const botsForApp = aiBotRepo.listSafe(db).filter(b => b.allowed_app_ids.includes(String(appId)));
+    const botsForApp = aiBotRepo.listBotsForApp(db, appId);
     botBundle = buildBotBundle(db, botsForApp);
   }
 
@@ -515,7 +515,7 @@ router.post("/import", requirePermission("manage:apps"), async (req, res) => {
     // overwrite: true — delete existing app + its data
     // Unbind any bot bound to the existing app first (bot itself survives — it
     // may be bound to other apps; dangling app bindings must not remain)
-    for (const b of aiBotRepo.listSafe(db).filter(x => x.allowed_app_ids.includes(String(existing.id)))) {
+    for (const b of aiBotRepo.listBotsForApp(db, existing.id)) {
       aiBotRepo.updateOneAppPermission(db, b.id, String(existing.id), { read: false, write: false });
       warnings.push(`Bot '${b.name}' was unbound from the overwritten app — re-bind it manually if it should serve the imported app.`);
     }
@@ -616,7 +616,12 @@ router.post("/import", requirePermission("manage:apps"), async (req, res) => {
     // link by secret name). Bots are created with FRESH keys (returned once in
     // bot_keys). App bindings resolve by base_path: the imported app matches
     // the bundle's own base_path; other apps must already exist here.
-    const providerNameToId = importProviders(db, (payload as any).ai_providers, warnings, req.dashboardUser?.id);
+    const importAgents = allowsAgents("publish");
+    if (!importAgents && Array.isArray(payload.bots) && payload.bots.length) {
+      warnings.push("The agent configuration was skipped because this installation cannot publish agents.");
+    }
+    const providerNameToId = importAgents
+      ? importProviders(db, (payload as any).ai_providers, warnings, req.dashboardUser?.id) : new Map<string, string>();
 
     const appBasePaths = new Map<string, string>();
     for (const a of appRepo.list(db)) appBasePaths.set(a.base_path, a.id);
@@ -624,7 +629,7 @@ router.post("/import", requirePermission("manage:apps"), async (req, res) => {
 
     const { created: createdBots, botIds } = await importBotBundle(
       db,
-      (payload as any).bots,
+      importAgents ? (payload as any).bots : [],
       providerNameToId,
       (bp: string) => appBasePaths.get(bp) ?? null,
       warnings,

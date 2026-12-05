@@ -46,9 +46,7 @@ export type CreateAiProviderInput = {
   created_by?: string;
 };
 
-export type UpdateAiProviderInput = Partial<CreateAiProviderInput> & {
-  secret_id?: string;
-};
+export type UpdateAiProviderInput = Partial<CreateAiProviderInput>;
 
 function requireVaultSecret(db: DrizzleDb, secretId: string | null | undefined) {
   if (!secretId) return null;

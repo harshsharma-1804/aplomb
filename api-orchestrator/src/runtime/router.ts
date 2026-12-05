@@ -1,3 +1,5 @@
+import { ActivityTrace } from "../activity/timing.js";
+import { allowsGateway, meterUsage } from "../licensing/entitlements.js";
 import { Router, type Request, type Response } from "express";
 import { getDb } from "../db/client.js";
 import { endpointRepo } from "../db/repos/endpointRepo.js";
@@ -10,6 +12,7 @@ import { validateInput } from "./inputValidator.js";
 import { applyTransform } from "./transform.js";
 import { buildBody } from "./bodyBuilder.js";
 import { callUpstream } from "./upstream.js";
+import { recordActivity } from "../db/repos/activityRepo.js";
 import { writeLog, hashSub, type RequestLogEntry } from "./logger.js";
 import { resolveSecret } from "../secrets/resolver.js";
 import { isHostAllowedForOrg } from "../cache/allowlistCache.js";
@@ -115,6 +118,8 @@ function substitutePathParams(url: string, params: Record<string, string>): stri
 export const runtimeRouter = Router();
 
 runtimeRouter.all("/*path", async (req: Request, res: Response) => {
+  const trace = new ActivityTrace();
+  const endRouting = trace.start("routing");
   const startTime = Date.now();
   const requestPath = req.path;
   const method = req.method.toUpperCase();
@@ -136,6 +141,30 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
 
   const relativePath = requestPath.slice(app.base_path.length) || "/";
   const appId = String((app as any).id ?? (app as any)._id);
+
+  const source = req.get("Origin") || req.get("Sec-Fetch-Mode") ? "browser" : "client";
+  const authTarget = RESERVED_APP_AUTH_PATHS.has(relativePath) ? relativePath
+    : relativePath.startsWith("/auth/login/") ? "/auth/login/:provider"
+    : relativePath.startsWith("/auth/callback/") ? "/auth/callback/:provider"
+    : relativePath.startsWith("/__2fa/") ? "/__2fa/:step"
+    : ["/login/2fa", "/signup", "/auth/verify", "/auth/resend-verification"].includes(relativePath) ? relativePath : null;
+  let endAuthentication: ReturnType<ActivityTrace["start"]> | undefined;
+  function observe(target: string) {
+    res.once("finish", () => {
+      endAuthentication?.(res.statusCode < 400 ? "ok" : "error");
+      const duration = trace.elapsed();
+      recordActivity(getDb(), {
+        kind: "api", app_id: appId, app_name: app!.name, target, source,
+        outcome: res.statusCode < 400 ? "ok" : "error", status: res.statusCode,
+        duration_ms: duration, response_ms: duration,
+      }, trace);
+    });
+  }
+  if (authTarget) {
+    endRouting();
+    endAuthentication = trace.start("authentication", "Account flow");
+    observe(`${method} ${app.base_path}${authTarget}`);
+  }
 
   // ── Frontend key enforcement ──────────────────────────────────────────────────
   // When the app has a frontend_key_hash set, every request to user-facing auth
@@ -193,6 +222,21 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
     if (handled) return;
   }
 
+  let endpoint = null;
+  let pathParams: Record<string, string> = {};
+
+  for (const ep of endpointRepo.findByAppAndMethod(getDb(), appId, method)) {
+    const resolved = resolvePathParams(ep.path, relativePath);
+    if (resolved !== null) {
+      endpoint = ep;
+      pathParams = resolved;
+      break;
+    }
+  }
+
+  endRouting();
+  if (endpoint && !authTarget) observe(`${method} ${app.base_path}${endpoint.path}`);
+
   // ── Authentication — auth_required is the master switch; auth_mode picks how ─
   //   No Auth (auth_required=false)      → open, no checks (dev/demo only)
   //   Required + auth_mode bearer        → OIDC bearer per request (legacy behaviour)
@@ -205,6 +249,11 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
       ? true
       : authMode === "both" && !!authHeader?.startsWith("Bearer ");
   const useSession = authRequired && (authMode === "session" || (authMode === "both" && !useBearer));
+
+  if (!authTarget) {
+    if (authRequired) endAuthentication = trace.start("authentication", useBearer ? "Bearer token" : "App session");
+    else trace.skip("authentication", "Public endpoint");
+  }
 
   let oidcPromise: Promise<import("../auth/oidcValidate.js").NormalisedPrincipal | null> = Promise.resolve(null);
 
@@ -251,12 +300,9 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
     principal = sess.normalised as import("../auth/oidcValidate.js").NormalisedPrincipal;
   }
 
-  // Endpoint lookup — synchronous SQLite read
-  const allEndpoints = endpointRepo.findByAppAndMethod(getDb(), appId, method);
-
-  // Await OIDC (endpoint lookup is already done above)
+  // Await OIDC while preserving the existing authorization response order.
   try {
-    principal = await oidcPromise;
+    if (useBearer) principal = await oidcPromise;
   } catch (e: any) {
     if (e._oidcFail) {
       res.status(401).json({ error: "Unauthorized", code: "INVALID_TOKEN" });
@@ -265,17 +311,7 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
     throw e;
   }
 
-  let endpoint = null;
-  let pathParams: Record<string, string> = {};
-
-  for (const ep of allEndpoints) {
-    const resolved = resolvePathParams(ep.path, relativePath);
-    if (resolved !== null) {
-      endpoint = ep;
-      pathParams = resolved;
-      break;
-    }
-  }
+  endAuthentication?.();
 
   if (!endpoint) {
     res.status(404).json({ error: "Endpoint not found", code: "ENDPOINT_NOT_FOUND" });
@@ -293,11 +329,13 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
     res.setHeader("Sunset", rfcDate);
   }
 
+  const endValidation = trace.start("validation", "Request schema");
   const requestContentType = req.headers["content-type"] ?? "";
   const hasBody = ["POST", "PUT", "PATCH"].includes(method);
 
   if (hasBody && endpoint.request?.content_type) {
     if (!requestContentType.includes(endpoint.request.content_type)) {
+      endValidation("error");
       res.status(415).json({ error: `Unsupported Media Type — expected ${endpoint.request.content_type}`, code: "UNSUPPORTED_MEDIA_TYPE" });
       return;
     }
@@ -307,12 +345,25 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
   if (hasBody && endpoint.request?.input_schema?.length > 0) {
     const { valid, errors } = validateInput(req.body, endpoint.request.input_schema, endpoint.request.validation);
     if (!valid) {
+      endValidation("error");
       res.status(400).json({ error: "Request body validation failed", code: "VALIDATION_ERROR", errors });
       return;
     }
     inputValidationResult = "passed";
   }
 
+  endValidation(inputValidationResult === "skipped" && !endpoint.request?.content_type ? "skipped" : "ok");
+  const endEntitlement = trace.start("entitlement");
+  if (!allowsGateway()) {
+    endEntitlement("error");
+    return void res.status(403).json({ error: "The installed license disables API Gateway access.", code: "LICENSE_REQUIRED" });
+  }
+  if (!meterUsage(getDb(), "gateway_requests")) {
+    endEntitlement("error");
+    return void res.status(429).json({ error: "Monthly gateway request limit reached.", code: "MONTHLY_LIMIT_REACHED" });
+  }
+
+  endEntitlement();
   const queryParams = req.query as Record<string, string>;
   const upstreamQuery = new URLSearchParams();
   for (const qp of endpoint.query_params ?? []) {
@@ -338,7 +389,7 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
     let scriptResult;
     try {
       const script = await resolveScript();
-      scriptResult = await runScript(script as any, ctx, "script_full");
+      scriptResult = await trace.measureAsync("script", () => runScript(script as any, ctx, "script_full"), scriptMode);
     } catch (e: any) {
       const statusMap: Record<string, number> = { SCRIPT_TIMEOUT: 504, SCRIPT_LOAD_ERROR: 502, SCRIPT_FETCH_HOST_NOT_ALLOWED: 403 };
       res.status(statusMap[e.code] ?? 502).json({ error: e.message, code: e.code ?? "SCRIPT_EXECUTION_ERROR" });
@@ -356,7 +407,7 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
     res.setHeader("X-Orchestrator-Version", app.base_path);
     res.setHeader("X-Orchestrator-Mode", (app as any).mode ?? "prod");
     let transformed: Record<string, unknown> | Record<string, unknown>[];
-    try { transformed = applyTransform(scriptResult.body, endpoint.output_schema ?? [], endpoint.field_mappings ?? [], Boolean(endpoint.output_array_mode)); }
+    try { transformed = trace.measure("transform", () => applyTransform(scriptResult.body, endpoint.output_schema ?? [], endpoint.field_mappings ?? [], Boolean(endpoint.output_array_mode))); }
     catch { transformed = scriptResult.body as Record<string, unknown>; }
     res.status(status).json(transformed);
     writeLog({ app: String(app.name), endpoint_path: endpoint.path, method, upstream_latency_ms: 0, total_latency_ms: Date.now() - startTime, status, transform_outcome: "ok", provider_issuer: principal?.issuer ?? null, sub_hash: principal ? hashSub(principal.sub) : null, request_body_size: req.headers["content-length"] ? parseInt(req.headers["content-length"]) : 0, response_body_size: Buffer.byteLength(JSON.stringify(transformed)), input_validation_result: inputValidationResult, output_warning_count: 0 });
@@ -384,10 +435,9 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
       return;
     }
 
-    let dbResult;
     try {
       const upstreamStart = Date.now();
-      dbResult = await callDbUpstream(
+      const dbResult = await trace.measureAsync("upstream", async () => callDbUpstream(
         {
           upstream_type:     upstreamType as any,
           db_connection_id:  (endpoint.upstream as any).db_connection_id ?? undefined,
@@ -401,13 +451,13 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
         pathParams,
         queryParams,
         appId,
-      );
+      ), upstreamType);
       const upstreamLatencyDb = Date.now() - upstreamStart;
 
       let transformed: Record<string, unknown> | Record<string, unknown>[];
       let transformOutcome: RequestLogEntry["transform_outcome"] = "ok";
       try {
-        transformed = applyTransform(dbResult.data, endpoint.output_schema ?? [], endpoint.field_mappings ?? [], Boolean(endpoint.output_array_mode));
+        transformed = trace.measure("transform", () => applyTransform(dbResult.data, endpoint.output_schema ?? [], endpoint.field_mappings ?? [], Boolean(endpoint.output_array_mode)));
       } catch (err: any) {
         if (err?.code === "TRANSFORM_ARRAY_PATH_ERROR") {
           res.status(502).json({ error: err.message, code: "TRANSFORM_ARRAY_PATH_ERROR" });
@@ -449,10 +499,13 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
 
   if (upstreamType === "graphql") {
     // GraphQL: validate body, call as HTTP POST, feed result through transform
+    const endGraphql = trace.start("validation", "GraphQL query");
     if (!req.body?.query || typeof req.body.query !== "string") {
+      endGraphql("error");
       res.status(400).json({ error: "GraphQL requests must include a 'query' field in the request body", code: "VALIDATION_ERROR" });
       return;
     }
+    endGraphql();
   }
 
   // ── HTTP / GraphQL HTTP path ──────────────────────────────────────────────
@@ -538,14 +591,14 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
     const ctx = buildContext(app, orgId, req.body ?? {}, pathParams, queryParams, principal, scriptLogs);
     try {
       const script = await resolveScript();
-      const earlyReturn = await runScript(script as any, ctx, "script_pre");
+      const earlyReturn = await trace.measureAsync("script", () => runScript(script as any, ctx, "script_pre"), scriptMode);
       if (earlyReturn) {
         if (earlyReturn.headers) for (const [k, v] of Object.entries(earlyReturn.headers)) res.setHeader(k, v);
         res.setHeader("X-Orchestrator-App", String(app.name));
         res.setHeader("X-Orchestrator-Version", app.base_path);
         res.setHeader("X-Orchestrator-Mode", (app as any).mode ?? "prod");
         let transformed: Record<string, unknown> | Record<string, unknown>[];
-        try { transformed = applyTransform(earlyReturn.body, endpoint.output_schema ?? [], endpoint.field_mappings ?? [], Boolean(endpoint.output_array_mode)); }
+        try { transformed = trace.measure("transform", () => applyTransform(earlyReturn.body, endpoint.output_schema ?? [], endpoint.field_mappings ?? [], Boolean(endpoint.output_array_mode))); }
         catch { transformed = earlyReturn.body as Record<string, unknown>; }
         res.status(earlyReturn.status ?? 200).json(transformed);
         return;
@@ -559,6 +612,7 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
   }
 
   let upstreamResult;
+  const endUpstream = trace.start("upstream", upstreamType === "graphql" ? "GraphQL" : "HTTP");
   let upstreamLatency = 0;
   try {
     const upstreamStart = Date.now();
@@ -577,7 +631,9 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
       idempotencyKey
     );
     upstreamLatency = Date.now() - upstreamStart;
+    endUpstream(upstreamResult.status < 400 ? "ok" : "error");
   } catch (err: any) {
+    endUpstream("error");
     const isArrayError = err?.code === "TRANSFORM_ARRAY_PATH_ERROR";
     res.status(isArrayError ? 502 : 503).json({
       error: isArrayError ? err.message : "Upstream call failed",
@@ -611,7 +667,7 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
     };
     try {
       const script = await resolveScript();
-      const postResult = await runScript(script as any, ctx, scriptMode === "script_post" ? "script_post" : "script_pre_post", upstreamArg);
+      const postResult = await trace.measureAsync("script", () => runScript(script as any, ctx, scriptMode === "script_post" ? "script_post" : "script_pre_post", upstreamArg), scriptMode);
       if (postResult) {
         const finalStatus = postResult.status ?? upstreamResult.status;
         if (postResult.headers) {
@@ -621,7 +677,7 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
         res.setHeader("X-Orchestrator-Version", app.base_path);
         res.setHeader("X-Orchestrator-Mode", (app as any).mode ?? "prod");
         let transformed: Record<string, unknown> | Record<string, unknown>[];
-        try { transformed = applyTransform(postResult.body, endpoint.output_schema ?? [], endpoint.field_mappings ?? [], Boolean(endpoint.output_array_mode)); }
+        try { transformed = trace.measure("transform", () => applyTransform(postResult.body, endpoint.output_schema ?? [], endpoint.field_mappings ?? [], Boolean(endpoint.output_array_mode))); }
         catch { transformed = postResult.body as Record<string, unknown>; }
         res.status(finalStatus).json(transformed);
         writeLog({ app: String(app.name), endpoint_path: endpoint.path, method, upstream_latency_ms: upstreamLatency, total_latency_ms: Date.now() - startTime, status: finalStatus, transform_outcome: "ok", provider_issuer: principal?.issuer ?? null, sub_hash: principal ? hashSub(principal.sub) : null, request_body_size: req.headers["content-length"] ? parseInt(req.headers["content-length"]) : 0, response_body_size: Buffer.byteLength(JSON.stringify(transformed)), input_validation_result: inputValidationResult, output_warning_count: 0 });
@@ -648,7 +704,7 @@ runtimeRouter.all("/*path", async (req: Request, res: Response) => {
   let transformed: Record<string, unknown> | Record<string, unknown>[];
   let transformOutcome: RequestLogEntry["transform_outcome"] = "ok";
   try {
-    transformed = applyTransform(upstreamJson, endpoint.output_schema ?? [], endpoint.field_mappings ?? [], Boolean(endpoint.output_array_mode));
+    transformed = trace.measure("transform", () => applyTransform(upstreamJson, endpoint.output_schema ?? [], endpoint.field_mappings ?? [], Boolean(endpoint.output_array_mode)));
   } catch (err: any) {
     if (err?.code === "TRANSFORM_ARRAY_PATH_ERROR") {
       res.status(502).json({ error: err.message, code: "TRANSFORM_ARRAY_PATH_ERROR" });

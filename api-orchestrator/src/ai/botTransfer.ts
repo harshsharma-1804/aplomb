@@ -147,8 +147,7 @@ export function importProviders(
 /**
  * Import bots from a bundle. App bindings are resolved through
  * resolveAppIdByBasePath (caller decides which apps exist — the app import
- * maps the bundle's base_path to the freshly imported app). One bot per app:
- * an app already owned by another bot yields a warning, not a failure.
+ * maps the bundle's base_path to the freshly imported app).
  */
 export async function importBotBundle(
   db: ReturnType<typeof getDb>,
@@ -204,15 +203,7 @@ export async function importBotBundle(
           warnings.push(`Bot '${name}' was bound to app '${ref.name}' (${ref.base_path}) which does not exist on this instance — import/create the app, then bind the bot in Bots → Bindings.`);
           continue;
         }
-        try {
-          await aiBotRepo.updateOneAppPermission(db, bot.id, appId, ref.permission ?? { read: true, write: true });
-        } catch (e: any) {
-          if (e.code === "APP_ALREADY_ASSIGNED") {
-            warnings.push(`Bot '${name}' could not be bound to app '${ref.base_path}' — this instance already has a bot for that app. Bind it manually in Bots → Bindings (after unassigning the other bot).`);
-          } else {
-            throw e;
-          }
-        }
+        aiBotRepo.updateOneAppPermission(db, bot.id, appId, ref.permission);
       }
 
       created.push({ name, api_key });

@@ -1,3 +1,4 @@
+import { loggedFetch } from "../logging/capture.js";
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 import type { IdentityProvider } from "../db/schema.js";
 import { getAllProviders } from "../cache/providerCache.js";
@@ -57,7 +58,7 @@ export async function warmJwksCache(): Promise<void> {
 export async function discoverJwksUri(issuer: string): Promise<string> {
   if (jwksUriCache.has(issuer)) return jwksUriCache.get(issuer)!;
   const discoveryUrl = `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`;
-  const res = await fetch(discoveryUrl);
+  const res = await loggedFetch("authentication", discoveryUrl);
   if (!res.ok) throw new Error(`OIDC discovery failed for ${issuer}: ${res.status}`);
   const cfg = await res.json() as { jwks_uri?: string };
   if (!cfg.jwks_uri) throw new Error(`No jwks_uri in OIDC discovery for ${issuer}`);

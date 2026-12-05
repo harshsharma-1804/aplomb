@@ -1,4 +1,5 @@
 import { getDb } from "../db/client.js";
+import { agentRegistryRepo } from "../db/repos/agentRegistryRepo.js";
 import { appRepo } from "../db/repos/appRepo.js";
 import { endpointRepo } from "../db/repos/endpointRepo.js";
 import type { ISchemaField } from "../runtime/inputValidator.js";
@@ -17,7 +18,7 @@ type RegistryField = ISchemaField & { item_type?: string };
 export interface ToolDef {
   name: string;
   description: string;
-  parameters: Record<string, unknown>;
+  parameters: { type: "object"; properties: Record<string, unknown>; required?: string[] };
   // Endpoint-declared identity argument names (e.g. ["memberId"], ["sub"]).
   // In session mode these are stripped from the LLM schema and pinned
   // server-side to the verified session sub.
@@ -177,19 +178,24 @@ export function getTools(): ToolDef[] {
 
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+export function toolAllowedByApp(tool: ToolDef, appPermissions: AppPermissionsMap): boolean {
+  const permission = appPermissions[tool._exec.app_id];
+  return Boolean(permission && (WRITE_METHODS.has(tool._exec.method.toUpperCase()) ? permission.write : permission.read));
+}
+
 /**
  * Per-bot tool catalog filtered by app_permissions (read/write per app).
  * - read: true  → GET / HEAD tools for that app are visible
  * - write: true → POST / PUT / PATCH / DELETE tools for that app are visible
  * Deny-by-default: no permissions = no tools.
  */
-export function getToolsForBot(appPermissions: AppPermissionsMap): ToolDef[] {
+export function getToolsForBot(appPermissions: AppPermissionsMap, endpointIds?: ReadonlySet<string>, workflow = false): ToolDef[] {
   if (!Object.keys(appPermissions).length) return [];
+  const workflowEndpoints = workflow ? null : agentRegistryRepo.workflowEndpoints(getDb());
   return getTools().filter(t => {
-    const perm = appPermissions[t._exec.app_id];
-    if (!perm) return false;
-    const isWrite = WRITE_METHODS.has(t._exec.method.toUpperCase());
-    return isWrite ? perm.write : perm.read;
+    if (workflowEndpoints?.has(t._exec.endpoint_id)) return false;
+    if (endpointIds && !endpointIds.has(t._exec.endpoint_id)) return false;
+    return toolAllowedByApp(t, appPermissions);
   });
 }
 
@@ -201,6 +207,6 @@ export function findTool(name: string): ToolDef | undefined {
  * Find a tool for a specific bot — checks app_permissions for the tool's app
  * AND the HTTP method group (read/write). Used by tools/call enforcement.
  */
-export function findToolForBot(name: string, appPermissions: AppPermissionsMap): ToolDef | undefined {
-  return getToolsForBot(appPermissions).find(t => t.name === name);
+export function findToolForBot(name: string, appPermissions: AppPermissionsMap, endpointIds?: ReadonlySet<string>, workflow = false): ToolDef | undefined {
+  return getToolsForBot(appPermissions, endpointIds, workflow).find(t => t.name === name);
 }

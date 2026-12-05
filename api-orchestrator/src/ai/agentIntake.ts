@@ -1,0 +1,197 @@
+import { createHash, randomBytes } from "node:crypto";
+import { languageCode, localizedText, type LocalizedText } from "./agentVoiceSettings.js";
+
+export interface IntakeQuestion {
+  id: string;
+  label?: string;
+  kind: "text" | "reference" | "phone" | "code" | "email" | "number" | "boolean" | "date";
+  prompt: LocalizedText;
+}
+
+export interface IntakeVerification {
+  endpoint_id: string;
+  inputs: { argument: string; question_id: string }[];
+  verified_field: string;
+  resource_field: string | null;
+}
+
+export interface AgentIntake {
+  enabled: boolean;
+  intro: LocalizedText;
+  handoff: LocalizedText;
+  retry?: LocalizedText;
+  failure?: LocalizedText;
+  questions: IntakeQuestion[];
+  verify_record: boolean;
+  max_attempts: number;
+  verification?: IntakeVerification;
+}
+
+export const defaultIntake: AgentIntake = {
+  enabled: false, intro: {}, handoff: {}, questions: [], verify_record: false, max_attempts: 3,
+};
+
+function phrases(raw: unknown) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.keys(raw).length > 24) throw new Error("Enter valid localized intake messages.");
+  const result: LocalizedText = {};
+  for (const [key, text] of Object.entries(raw)) {
+    const language = languageCode(key);
+    if (!language || typeof text !== "string" || text.length > 280) throw new Error("Keep intake messages to 280 characters.");
+    if (text.trim()) result[language] = text.trim();
+  }
+  return result;
+}
+
+export function parseIntake(raw: AgentIntake, defaultLanguage: string): AgentIntake {
+  if (!raw || typeof raw.enabled !== "boolean" || typeof raw.verify_record !== "boolean"
+    || !Number.isInteger(raw.max_attempts) || raw.max_attempts < 1 || raw.max_attempts > 5
+    || !Array.isArray(raw.questions) || raw.questions.length > 8) throw new Error("Configure up to eight questions and one to five verification attempts.");
+  const ids = new Set();
+  const questions = raw.questions.map(question => {
+    if (!question || typeof question.id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(question.id)
+      || ids.has(question.id) || !["text", "reference", "phone", "code", "email", "number", "boolean", "date"].includes(question.kind)) throw new Error("Each intake question needs a unique identifier and an answer type.");
+    ids.add(question.id);
+    if (question.label !== undefined && (typeof question.label !== "string" || question.label.length > 80)) throw new Error("Keep intake field names to 80 characters.");
+    const prompt = phrases(question.prompt);
+    if (!localizedText(prompt, defaultLanguage)) throw new Error("Enter every question in the agent’s default language.");
+    return { id: question.id, label: question.label?.trim() || undefined, kind: question.kind, prompt };
+  });
+  if (raw.enabled && !questions.length) throw new Error("Add at least one intake question.");
+  if (raw.enabled && raw.verify_record && !raw.verification && (questions.filter(question => question.kind === "reference").length !== 1
+    || questions.filter(question => question.kind === "phone" || question.kind === "code").length !== 1)) {
+    throw new Error("Select a verification source and map its inputs to the questions.");
+  }
+  let verification: IntakeVerification | undefined;
+  if (raw.verification !== undefined) {
+    const { endpoint_id, inputs, verified_field, resource_field } = raw.verification ?? {};
+    const safeField = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 150
+      && !value.split(".").some(part => ["__proto__", "prototype", "constructor"].includes(part));
+    if (!safeField(endpoint_id) || !safeField(verified_field) || (resource_field !== null && !safeField(resource_field))
+      || !Array.isArray(inputs) || inputs.length > 32 || inputs.some(input => !input || !safeField(input.argument) || !ids.has(input.question_id))
+      || new Set(inputs.map(item => item.argument)).size !== inputs.length) throw new Error("Select a verification source and map its fields.");
+    verification = { endpoint_id, verified_field, resource_field, inputs: inputs.map(({ argument, question_id }) => ({ argument, question_id })) };
+  }
+  return { enabled: raw.enabled, intro: phrases(raw.intro), handoff: phrases(raw.handoff),
+    retry: raw.retry === undefined ? undefined : phrases(raw.retry),
+    failure: raw.failure === undefined ? undefined : phrases(raw.failure),
+    questions, verify_record: raw.verify_record, max_attempts: raw.max_attempts, verification };
+}
+
+export function intakeOpening(intake: AgentIntake, language: string, fallback: string) {
+  return [localizedText(intake.intro, language, fallback), localizedText(intake.questions[0]?.prompt, language, fallback)].filter(Boolean);
+}
+
+type Scope = { deployment: string; origin: string; subject: string; verifier: string | null; channel: "chat" | "voice" };
+export type IntakeValue = string | number | boolean;
+type IntakeSession = {
+  id: string; key: string; expires: number; index: number; failures: number; busy: boolean;
+  answers: Map<string, IntakeValue>; resource?: string; status: "pending" | "complete" | "ended";
+};
+
+const sessions = new Map<string, IntakeSession>();
+const keyFor = (scope: Scope, intake: AgentIntake) => createHash("sha256").update(JSON.stringify([scope, intake])).digest("base64url");
+const life = 20 * 60_000;
+
+function expireIntakeSessions(now: number) {
+  for (const [token, state] of sessions) if (state.expires <= now && !state.busy) sessions.delete(token);
+}
+
+setInterval(() => expireIntakeSessions(Date.now()), 60_000).unref();
+
+export function intakeSession(id: unknown, scope: Scope, intake: AgentIntake) {
+  if (typeof id !== "string") return;
+  const state = sessions.get(id);
+  if (state && state.expires > Date.now() && state.key === keyFor(scope, intake)) return state;
+}
+
+export function beginIntake(scope: Scope, intake: AgentIntake, id = randomBytes(24).toString("base64url")) {
+  const now = Date.now();
+  expireIntakeSessions(now);
+  if (sessions.size >= 5000) return;
+  const state: IntakeSession = { id, key: keyFor(scope, intake), expires: now + life, index: 0, failures: 0, busy: false, status: "pending", answers: new Map() };
+  sessions.set(id, state);
+  return state;
+}
+
+export function finishIntake(id: string) { sessions.delete(id); }
+
+const spokenDigits = new Map([
+  ...["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+    .map((word, digit) => [word, String(digit)] as const),
+  ...["शून्य", "एक", "दो", "तीन", "चार", "पाँच", "छह", "सात", "आठ", "नौ"]
+    .map((word, digit) => [word, String(digit)] as const),
+]);
+
+function answerValue(kind: IntakeQuestion["kind"], value: string): IntakeValue | undefined {
+  const answer = value.trim();
+  if (!answer || answer.length > 280) return;
+  if (kind === "text") return answer;
+  if (kind === "email") {
+    const trimmed = answer.replace(/[,.!?]+$/, "");
+    const email = trimmed.includes("@") ? trimmed : trimmed.replace(/\s+(at|dot)\s+/gi, (_, word: string) => word.toLowerCase() === "at" ? "@" : ".");
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : undefined;
+  }
+  if (kind === "boolean") {
+    const normalized = answer.toLowerCase().replace(/[.!?]+$/, "");
+    if (["yes", "true", "हाँ", "हां"].includes(normalized)) return true;
+    if (["no", "false", "नहीं"].includes(normalized)) return false;
+    return;
+  }
+  if (kind === "date") {
+    const date = answer.replace(/[,.!?]+$/, "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+    const timestamp = Date.parse(date);
+    return Number.isFinite(timestamp) && new Date(timestamp).toISOString().startsWith(date) ? date : undefined;
+  }
+  const digits = answer.replace(/[०-९]/g, digit => String("०१२३४५६७८९".indexOf(digit)))
+    .split(/(\s+|[,.!?])/).map(chunk => spokenDigits.get(chunk.toLowerCase()) ?? chunk).join("");
+  if (kind === "number") {
+    const number = digits.replace(/[\s,]/g, "").replace(/[.!?]+$/, "");
+    return /^-?\d+(?:\.\d+)?$/.test(number) && Number.isFinite(Number(number)) ? Number(number) : undefined;
+  }
+  if (kind === "reference") {
+    const reference = digits.replace(/^\s*(?:(?:my )?(?:policy|record|reference) number is )/i, "")
+      .replace(/[\s,.!?]/g, "").toUpperCase();
+    return /^(?=.*\d)[A-Z0-9-]{3,40}$/.test(reference) ? reference : undefined;
+  }
+  if (kind === "phone") {
+    const phone = digits.replace(/^\s*(?:(?:my )?(?:phone|mobile) number is )/i, "").replace(/[\s(),.!?+-]/g, "");
+    return /^\d{7,15}$/.test(phone) ? phone : undefined;
+  }
+  const code = digits.replace(/^\s*(?:(?:the |my )?(?:verification )?code is )/i, "").replace(/[\s,.!?]/g, "");
+  return /^\d{4,12}$/.test(code) ? code : undefined;
+}
+
+export async function answerIntake(state: IntakeSession, intake: AgentIntake, answer: string, language: string,
+  fallback: string, verify: (answers: ReadonlyMap<string, IntakeValue>) => Promise<{ resource?: string } | undefined>) {
+  const done = () => ({ session_id: state.id, status: state.status });
+  if (state.status !== "pending") return { ...done(), message: "" };
+  const say = (english: string, hindi: string) => language.split("-")[0] === "hi" ? hindi : english;
+  const prompt = () => localizedText(intake.questions[state.index]?.prompt, language, fallback);
+  const question = intake.questions[state.index]!;
+  const value = answerValue(question.kind, answer);
+  if (value === undefined) return { ...done(), message: say("I couldn’t read that answer. ", "मैं आपका जवाब समझ नहीं पाई। ") + prompt() };
+  const mapped = intake.verification ? intake.verification.inputs.some(input => input.question_id === question.id) : question.kind !== "text";
+  if (intake.verify_record && mapped) state.answers.set(question.id, value);
+  state.index++;
+  if (state.index < intake.questions.length) return { ...done(), message: prompt() };
+  if (intake.verify_record) {
+    const result = await verify(state.answers);
+    state.answers.clear();
+    state.resource = result?.resource;
+    if (!result) {
+      if (++state.failures >= intake.max_attempts) {
+        state.status = "ended";
+        return { ...done(), message: localizedText(intake.failure, language, fallback)
+          || say("I couldn’t verify your details. Contact support or start a new conversation.", "आपकी पुष्टि नहीं हो सकी। सहायता टीम से संपर्क करें या नई बातचीत शुरू करें।") };
+      }
+      state.index = 0;
+      const retry = localizedText(intake.retry, language, fallback)
+        || say("Those details didn’t match. Let’s try again.", "ये जानकारी मेल नहीं खाती। फिर से कोशिश करें।");
+      return { ...done(), message: [retry, prompt()].filter(Boolean).join(" ") };
+    }
+  }
+  state.status = "complete";
+  const handoff = localizedText(intake.handoff, language, fallback) || say("How can I help you today?", "आज मैं आपकी कैसे मदद कर सकती हूँ?");
+  return { ...done(), message: (intake.verify_record ? say("Thank you. You’re verified. ", "धन्यवाद। आपकी पुष्टि हो गई है। ") : "") + handoff };
+}

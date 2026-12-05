@@ -1,3 +1,4 @@
+import { beginLog } from "../logging/capture.js";
 /**
  * DB upstream executor — supports MongoDB, PostgreSQL, MySQL.
  *
@@ -454,6 +455,22 @@ export async function callDbUpstream(
   pathParams: Record<string, string>,
   queryParams: Record<string, string>,
   appId: string,
+): Promise<DbUpstreamResult> {
+  const log = beginLog("upstream", "outbound", cfg.upstream_type, {
+    method: cfg.db_operation, requestBody: { operation: cfg.db_operation, collection: cfg.db_collection },
+  });
+  try {
+    const result = await runDbUpstream(cfg, pathParams, queryParams, appId);
+    log?.finish({ response: result.data });
+    return result;
+  } catch (error) {
+    log?.finish({ outcome: "error" });
+    throw error;
+  }
+}
+
+async function runDbUpstream(
+  cfg: DbEndpointConfig, pathParams: Record<string, string>, queryParams: Record<string, string>, appId: string,
 ): Promise<DbUpstreamResult> {
   const { url: resolvedUrl, opts } = resolveDbUrl(cfg, appId);
   const dbType = cfg.upstream_type;

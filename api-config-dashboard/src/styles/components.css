@@ -115,6 +115,8 @@
 [data-theme="dark"] .ui-pagehead h1 { background: linear-gradient(180deg, #ffffff 20%, #aab6cc); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .ui-pagehead h2 { font-size: 17px; font-weight: 650; letter-spacing: -0.015em; }
 .ui-pagehead p { margin-top: 3px; font-size: 13px; color: var(--muted); }
+.ui-detail-heading { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.ui-detail-heading > :last-child { min-width: 0; }
 
 /* ── Utilities ────────────────────────────────────────────────────────────── */
 .ui-row { display: flex; align-items: center; gap: 8px; }
@@ -348,6 +350,7 @@
 }
 .ui-modal__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 14px 13px 18px; border-bottom: 1px solid var(--border); }
 .ui-modal__title { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+.ui-modal__description { margin: 5px 0 0; }
 .ui-modal__body { padding: 18px; overflow-y: auto; }
 .ui-modal__foot { display: flex; justify-content: flex-end; gap: 8px; padding: 13px 18px; border-top: 1px solid var(--border); }
 

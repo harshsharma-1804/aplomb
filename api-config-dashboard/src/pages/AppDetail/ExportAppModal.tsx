@@ -12,8 +12,8 @@ export function ExportAppModal({ app, onClose }: Props) {
   const [inclEndpoints, setInclEndpoints] = useState(true);
   const [inclScripts,   setInclScripts]   = useState(true);
   const [inclEnv,       setInclEnv]       = useState(true);
-  const [inclBot,       setInclBot]       = useState(false);
-  const [boundBot,      setBoundBot]      = useState<AiBot | null>(null);
+  const [inclAgents,    setInclAgents]    = useState(false);
+  const [boundAgents,   setBoundAgents]   = useState<AiBot[]>([]);
   const [envMode,       setEnvMode]       = useState<ExportEnvMode>("keys");
   const [downloading,   setDownloading]   = useState(false);
   const [error,         setError]         = useState("");
@@ -25,11 +25,9 @@ export function ExportAppModal({ app, onClose }: Props) {
     api.get<{ results: AiBot[] }>("/__config/admin/ai/bots")
       .then(d => {
         if (cancelled) return;
-        const bot = d.results.find(b => b.allowed_app_ids.includes(app._id));
-        if (bot) {
-          setBoundBot(bot);
-          setInclBot(true);
-        }
+        const agents = d.results.filter(b => b.allowed_app_ids.includes(app._id));
+        setBoundAgents(agents);
+        setInclAgents(agents.length > 0);
       })
       .catch(() => { /* non-fatal — checkbox simply not offered */ });
     return () => { cancelled = true; };
@@ -42,7 +40,7 @@ export function ExportAppModal({ app, onClose }: Props) {
       const include: string[] = [];
       if (inclEndpoints) include.push("endpoints");
       if (inclScripts)   include.push("scripts");
-      if (inclBot && boundBot) include.push("bots");
+      if (inclAgents && boundAgents.length) include.push("bots");
 
       const params = new URLSearchParams({
         include: include.join(","),
@@ -79,7 +77,7 @@ export function ExportAppModal({ app, onClose }: Props) {
     }
   }
 
-  const nothingSelected = !inclEndpoints && !inclScripts && !inclEnv && !(inclBot && boundBot);
+  const nothingSelected = !inclEndpoints && !inclScripts && !inclEnv && !(inclAgents && boundAgents.length);
 
   return (
     <Modal title={`Export "${app.name}"`} onClose={onClose}>
@@ -105,12 +103,12 @@ export function ExportAppModal({ app, onClose }: Props) {
               label="Scripts"
               hint="All app scripts (source only — recompiled on import)"
             />
-            {boundBot && (
+            {boundAgents.length > 0 && (
               <CheckRow
-                checked={inclBot}
-                onChange={setInclBot}
-                label={`AI bot — ${boundBot.name}`}
-                hint="Bot definition, rules, limits + its AI providers (the bot gets a NEW key on import — keys can never be exported)"
+                checked={inclAgents}
+                onChange={setInclAgents}
+                label={`Include ${boundAgents.length} bound agent${boundAgents.length === 1 ? "" : "s"}`}
+                hint="Includes agent settings and their AI providers. Each agent gets a new key on import."
               />
             )}
           </div>

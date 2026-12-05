@@ -1,10 +1,12 @@
+import { beginLog } from "../logging/capture.js";
+import type { ActivityTrace } from "../activity/timing.js";
 import { getDb } from "../db/client.js";
 import { appRepo } from "../db/repos/appRepo.js";
 import { endpointRepo } from "../db/repos/endpointRepo.js";
 import { scriptRepo } from "../db/repos/scriptRepo.js";
-import { findToolForBot, type ToolDef } from "./toolRegistry.js";
-import type { AppPermissionsMap, ScopeGuardConfig } from "../db/repos/aiBotRepo.js";
-import { aiToolCallRepo } from "../db/repos/aiToolCallRepo.js";
+import { findToolForBot, toolAllowedByApp, type ToolDef } from "./toolRegistry.js";
+import { aiBotRepo, type AppPermissionsMap, type ScopeGuardConfig } from "../db/repos/aiBotRepo.js";
+import { aiToolCallRepo, type ToolCallRecord } from "../db/repos/aiToolCallRepo.js";
 import { validateInput } from "../runtime/inputValidator.js";
 import { applyTransform } from "../runtime/transform.js";
 import { buildBody } from "../runtime/bodyBuilder.js";
@@ -26,12 +28,22 @@ import { runScript } from "../runtime/scriptRunner.js";
  *      — identical behaviour to normal runtime traffic
  */
 
+export interface ToolPolicy {
+  endpoints: ReadonlySet<string>;
+  resources: ReadonlyMap<string, { argument: string; subject: string }>;
+  guestEndpoints?: ReadonlySet<string>;
+}
+
 export interface ToolExecutionContext {
   botId: string;
+  turnId?: string;
+  trace?: ActivityTrace;
   botName: string;
   userId: string;
   appPermissions: AppPermissionsMap;
   scopeGuard?: ScopeGuardConfig;
+  policy?: ToolPolicy;
+  workflow?: boolean;
   /**
    * Present when the call is authenticated via an app-scoped session (orc_sid)
    * instead of a bot key. When set, tool execution is restricted to this app
@@ -87,13 +99,39 @@ export async function executeTool(
   rawArgs: Record<string, unknown>,
   ctx: ToolExecutionContext
 ): Promise<ToolExecutionResult> {
+  const log = beginLog(ctx.workflow ? "authentication" : "tool", "internal", toolName, {
+    requestBody: rawArgs, metadataOnly: Boolean(ctx.workflow),
+  });
+  try {
+    const result = await runTool(toolName, rawArgs, ctx);
+    log?.finish({ outcome: result.ok ? "ok" : "error", response: result });
+    return result;
+  } catch (error) {
+    log?.finish({ outcome: "error" });
+    throw error;
+  }
+}
+
+async function runTool(toolName: string, rawArgs: Record<string, unknown>, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
   const db = getDb();
   const started = Date.now();
 
-  const tool = findToolForBot(toolName, ctx.appPermissions);
-  if (!tool) {
-    aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: rawArgs, outcome: "denied", detail: "Unknown tool or app not in this bot's assigned list" });
+  const endAuthorization = ctx.trace?.start("tool_authorization", toolName);
+  const auditArgs = ctx.policy ? {} : rawArgs;
+  const tool = findToolForBot(toolName, ctx.appPermissions, ctx.policy?.endpoints, ctx.workflow);
+  const audit = (entry: ToolCallRecord) => aiToolCallRepo.record(db, {
+    ...entry, turn_id: ctx.turnId, app_id: tool?._exec.app_id, endpoint_id: tool?._exec.endpoint_id,
+    source: ctx.workflow ? "verification" : ctx.turnId ? "agent" : "mcp",
+  });
+  const currentBot = ctx.workflow ? null : aiBotRepo.findById(db, ctx.botId);
+  if (!tool || (!ctx.workflow && (!currentBot?.is_active || !toolAllowedByApp(tool, currentBot.app_permissions)))) {
+    endAuthorization?.("error");
+    audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: "denied", detail: "Unknown tool or app not in this bot's assigned list" });
     return { ok: false, error: `Unknown tool '${toolName}' or its app is not assigned to this bot`, outcome: "denied" };
+  }
+
+  if (ctx.policy) {
+    rawArgs = Object.fromEntries(Object.entries(rawArgs).filter(([name]) => Object.hasOwn(tool.parameters.properties, name)));
   }
 
   // ── User-scope guard (configurable from dashboard, disabled by default) ──────
@@ -103,14 +141,16 @@ export async function executeTool(
 
   try {
     const app = appRepo.findById(db, tool._exec.app_id);
-    if (!app) {
-      aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: rawArgs, outcome: "tool_error", detail: "App not found", latency_ms: Date.now() - started });
-      return { ok: false, error: "Tool's app no longer exists", outcome: "tool_error" };
+    if (!app?.ai_expose || app.status !== "active") {
+      endAuthorization?.("error");
+      audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: "tool_error", detail: "App is unavailable for AI", latency_ms: Date.now() - started });
+      return { ok: false, error: "Tool's app is unavailable for AI", outcome: "tool_error" };
     }
 
     const ep = endpointRepo.findById(db, tool._exec.endpoint_id);
     if (!ep || !ep.is_active) {
-      aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: rawArgs, outcome: "tool_error", detail: "Endpoint inactive", latency_ms: Date.now() - started });
+      endAuthorization?.("error");
+      audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: "tool_error", detail: "Endpoint inactive", latency_ms: Date.now() - started });
       return { ok: false, error: "Tool's endpoint is inactive", outcome: "tool_error" };
     }
 
@@ -123,17 +163,20 @@ export async function executeTool(
     //    member/user-id argument is replaced with the session sub. The LLM's
     //    value — correct or hallucinated — is discarded, so cross-member
     //    access is structurally impossible, not merely denied.
+    const session = ctx.policy?.guestEndpoints?.has(tool._exec.endpoint_id) ? undefined : ctx.session;
     const appAuthMode = (app as any).auth_mode ?? "bearer";
     const sessionAuthApp = Boolean(app.auth_required) && (appAuthMode === "session" || appAuthMode === "both");
 
-    if (sessionAuthApp && !ctx.session) {
-      aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: rawArgs, outcome: "denied", detail: "App requires an authenticated session (auth_required + session auth) — bot-key calls are not accepted", latency_ms: Date.now() - started });
+    if (sessionAuthApp && !session) {
+      endAuthorization?.("error");
+      audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: "denied", detail: "App requires an authenticated session (auth_required + session auth) — bot-key calls are not accepted", latency_ms: Date.now() - started });
       return { ok: false, error: "This app requires an authenticated end-user session — login first", outcome: "denied" };
     }
 
-    if (ctx.session) {
-      if (ctx.session.appId !== tool._exec.app_id) {
-        aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: rawArgs, outcome: "denied", detail: `Session is bound to a different app (${ctx.session.appId})`, latency_ms: Date.now() - started });
+    if (session) {
+      if (session.appId !== tool._exec.app_id && (!ctx.policy || !tool.identity_args.length)) {
+        endAuthorization?.("error");
+        audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: "denied", detail: `Session is bound to a different app (${session.appId})`, latency_ms: Date.now() - started });
         return { ok: false, error: "Session is not valid for this app", outcome: "denied" };
       }
 
@@ -145,25 +188,40 @@ export async function executeTool(
         ? declared
         : [...Object.keys(rawArgs), ...(((ep.path_params ?? []) as any[]).map(p => String(p.name)))].filter(isIdentityArgName);
       for (const name of argNames) {
-        if (rawArgs[name] !== ctx.session.sub) {
+        if (rawArgs[name] !== session.sub) {
           const modelValue = rawArgs[name] !== undefined ? String(rawArgs[name]) : "(not provided)";
-          rawArgs[name] = ctx.session.sub;
-          aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: { [name]: ctx.session.sub }, outcome: "ok", detail: `Identity pin: '${name}' forced to session sub — model supplied: ${modelValue}` });
+          rawArgs[name] = session.sub;
+          if (!ctx.turnId) audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: ctx.policy ? {} : { [name]: session.sub }, outcome: "ok", detail: ctx.policy ? "Identity pinned to the verified session" : `Identity pin: '${name}' forced to session sub — model supplied: ${modelValue}` });
         }
       }
     }
 
+    const resource = ctx.policy?.resources.get(tool._exec.endpoint_id);
+    if (resource) rawArgs[resource.argument] = resource.subject;
+
     // Scope guard runs on PINNED args — the session identity can never violate it.
-    scopeViolation = checkUserScope(rawArgs, ctx.userId, ctx.scopeGuard);
+    const scopeArgs = resource
+      ? Object.fromEntries(Object.entries(rawArgs).filter(([name]) => name !== resource.argument))
+      : rawArgs;
+    scopeViolation = checkUserScope(scopeArgs, ctx.userId, ctx.scopeGuard);
     if (scopeViolation) {
-      aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: rawArgs, outcome: "scope_violation", detail: scopeViolation, latency_ms: Date.now() - started });
+      endAuthorization?.("error");
+      audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: "scope_violation", detail: scopeViolation, latency_ms: Date.now() - started });
       return { ok: false, error: scopeViolation, outcome: "scope_violation" };
     }
 
+    endAuthorization?.();
+    const endValidation = ctx.trace?.start("tool_validation", toolName);
+    if (ctx.policy && tool.parameters.required?.some(name => rawArgs[name] === undefined || rawArgs[name] === null)) {
+      endValidation?.("error");
+      audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: "tool_error", detail: "Missing required arguments" });
+      return { ok: false, error: "Missing required arguments", outcome: "tool_error" };
+    }
+
     // ── Split args into path params / query params / body ────────────────────
-    const pathParams: Record<string, string> = {};
-    const queryParams: Record<string, string> = {};
-    const body: Record<string, unknown> = {};
+    const pathParams: Record<string, string> = Object.create(null);
+    const queryParams: Record<string, string> = Object.create(null);
+    const body: Record<string, unknown> = Object.create(null);
 
     const pathParamNames = new Set(((ep.path_params ?? []) as any[]).map((p: any) => p.name));
     const queryParamNames = new Set(((ep.query_params ?? []) as any[]).map((q: any) => q.frontend_param));
@@ -179,12 +237,14 @@ export async function executeTool(
     if (["POST", "PUT", "PATCH"].includes(ep.method) && request.input_schema?.length > 0) {
       const { valid, errors } = validateInput(body, request.input_schema, request.validation);
       if (!valid) {
+        endValidation?.("error");
         const detail = `Validation failed: ${JSON.stringify(errors)}`;
-        aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: rawArgs, outcome: "tool_error", detail, latency_ms: Date.now() - started });
+        audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: "tool_error", detail, latency_ms: Date.now() - started });
         return { ok: false, error: `Input validation failed: ${JSON.stringify(errors)}`, outcome: "tool_error" };
       }
     }
 
+    endValidation?.();
     const scriptMode = (ep as any).script_mode ?? "none";
     const scriptFileId = (ep as any).script_file_id ?? null;
     const scriptLogs: Array<{ level: string; message: string; data?: Record<string, unknown>; ts: string }> = [];
@@ -204,13 +264,13 @@ export async function executeTool(
       const script = resolveScript();
       const scriptResult = await runScript(script as any, scriptCtx, "script_full");
       if (!scriptResult || scriptResult.body === undefined) {
-        aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: rawArgs, outcome: "tool_error", detail: "Script did not return a response", latency_ms: Date.now() - started });
+        audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: "tool_error", detail: "Script did not return a response", latency_ms: Date.now() - started });
         return { ok: false, error: "Script did not return a valid response", outcome: "tool_error" };
       }
       let transformed: unknown = scriptResult.body;
       try { transformed = applyTransform(scriptResult.body, (ep.output_schema ?? []) as any, (ep.field_mappings ?? []) as any); } catch { /* keep raw */ }
       const ok = (scriptResult.status ?? 200) < 400;
-      aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: rawArgs, outcome: ok ? "ok" : "tool_error", detail: ok ? undefined : `Script returned ${scriptResult.status}`, latency_ms: Date.now() - started });
+      audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: ok ? "ok" : "tool_error", detail: ok ? undefined : `Script returned ${scriptResult.status}`, latency_ms: Date.now() - started });
       return ok
         ? { ok: true, result: transformed, outcome: "ok" }
         : { ok: false, error: `Script returned ${scriptResult.status}: ${JSON.stringify(transformed).slice(0, 300)}`, outcome: "tool_error" };
@@ -226,7 +286,7 @@ export async function executeTool(
     const finalUrl = qs ? `${resolvedUrl}?${qs}` : resolvedUrl;
 
     if (!isHostAllowedForOrg(finalUrl, "")) {
-      aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: rawArgs, outcome: "denied", detail: "Host not allowed", latency_ms: Date.now() - started });
+      audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: "denied", detail: "Host not allowed", latency_ms: Date.now() - started });
       return { ok: false, error: "Upstream host not allowed", outcome: "denied" };
     }
 
@@ -249,7 +309,7 @@ export async function executeTool(
         let transformed: unknown = earlyReturn.body;
         try { transformed = applyTransform(earlyReturn.body, (ep.output_schema ?? []) as any, (ep.field_mappings ?? []) as any); } catch { /* keep raw */ }
         const ok = (earlyReturn.status ?? 200) < 400;
-        aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: rawArgs, outcome: ok ? "ok" : "tool_error", latency_ms: Date.now() - started });
+        audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: ok ? "ok" : "tool_error", latency_ms: Date.now() - started });
         return ok
           ? { ok: true, result: transformed, outcome: "ok" }
           : { ok: false, error: `Pre-hook returned ${earlyReturn.status}`, outcome: "tool_error" };
@@ -258,7 +318,12 @@ export async function executeTool(
     }
 
     // ── Upstream call ────────────────────────────────────────────────────────
-    const result = await callUpstream(ep as any, finalUrl, (ep.upstream as any).method ?? tool._exec.method, headers, upstreamBody, null);
+    const upstream = () => callUpstream(ep as any, finalUrl, (ep.upstream as any).method ?? tool._exec.method, headers, upstreamBody, null);
+    const endUpstream = ctx.trace?.start("tool_upstream", toolName);
+    const result = await upstream().then(value => {
+      endUpstream?.(value.status < 400 ? "ok" : "error");
+      return value;
+    }, error => { endUpstream?.("error"); throw error; });
 
     let upstreamJson: unknown;
     try { upstreamJson = JSON.parse(result.body); } catch { upstreamJson = result.body; }
@@ -273,7 +338,7 @@ export async function executeTool(
         let transformed: unknown = postResult.body;
         try { transformed = applyTransform(postResult.body, (ep.output_schema ?? []) as any, (ep.field_mappings ?? []) as any); } catch { /* keep raw */ }
         const ok = (postResult.status ?? result.status) < 400;
-        aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: rawArgs, outcome: ok ? "ok" : "tool_error", latency_ms: Date.now() - started });
+        audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: ok ? "ok" : "tool_error", latency_ms: Date.now() - started });
         return ok
           ? { ok: true, result: transformed, outcome: "ok" }
           : { ok: false, error: `Post-hook returned ${postResult.status}`, outcome: "tool_error" };
@@ -286,9 +351,9 @@ export async function executeTool(
 
     const latency = Date.now() - started;
     const ok = result.status < 400;
-    aiToolCallRepo.record(db, {
+    audit({
       bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId,
-      tool_name: toolName, tool_args: rawArgs,
+      tool_name: toolName, tool_args: auditArgs,
       outcome: ok ? "ok" : "tool_error",
       detail: ok ? undefined : `Upstream ${result.status}`,
       latency_ms: latency,
@@ -299,7 +364,8 @@ export async function executeTool(
       : { ok: false, error: `Upstream returned ${result.status}: ${JSON.stringify(upstreamJson).slice(0, 500)}`, outcome: "tool_error" };
 
   } catch (e: any) {
-    aiToolCallRepo.record(db, { bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: rawArgs, outcome: "tool_error", detail: e.message ?? "Unknown error", latency_ms: Date.now() - started });
+    endAuthorization?.("error");
+    audit({ bot_id: ctx.botId, bot_name: ctx.botName, user_id: ctx.userId, tool_name: toolName, tool_args: auditArgs, outcome: "tool_error", detail: e.message ?? "Unknown error", latency_ms: Date.now() - started });
     return { ok: false, error: e.message ?? "Tool execution failed", outcome: "tool_error" };
   }
 }

@@ -6,6 +6,7 @@ import { api } from "../../api/client";
 import type { App, Endpoint, ListResult } from "../../api/types";
 import { Btn, Badge, Spinner, ErrorBanner, Confirm, MethodBadge, C, Modal, Field, inputStyle } from "../../components";
 import { useBreadcrumb } from "../../components/BreadcrumbContext";
+import { DetailBackLink } from "../../components/DetailBackLink";
 import { useSession } from "../../auth/SessionContext";
 import { RequestSchemaTab } from "./tabs/RequestSchemaTab";
 import { ResponseSchemaTab } from "./tabs/ResponseSchemaTab";
@@ -149,20 +150,23 @@ export function AppDetailPage() {
     <div className="app-page" style={{ display: "flex", flexDirection: "column", height: "100%" }}>
       {/* ── App header ─────────────────────────────────────────────────── */}
       {topTab !== "settings" && <div className="ui-pagehead" style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 14, flexWrap: "wrap", gap: 12, flexShrink: 0 }}>
-        <div>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
-            <h1 className="app-detail-title" style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{app.name}</h1>
-            <Badge text={app.status} />
-            {app.mode && <Badge text={app.mode} />}
-            {app.auth_required === false && (
-              <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 99, background: "var(--warning-background)", color: "var(--warning)", border: "1px solid var(--warning)" }}>
-                🔓 AUTH OFF
-              </span>
-            )}
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <code style={{ fontSize: 12, color: C.muted, background: C.bg, padding: "2px 8px", borderRadius: 3 }}>{app.base_path}</code>
-            <span style={{ fontSize: 11, color: C.muted }}>→ frontend calls this prefix + endpoint path</span>
+        <div className="ui-detail-heading">
+          <DetailBackLink to="/apps" label="Back to App Registry" />
+          <div>
+            <div className="ui-row ui-row--wrap" style={{ gap: 10, marginBottom: 4 }}>
+              <h1 className="app-detail-title" style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{app.name}</h1>
+              <Badge text={app.status} />
+              {app.mode && <Badge text={app.mode} />}
+              {app.auth_required === false && (
+                <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 99, background: "var(--warning-background)", color: "var(--warning)", border: "1px solid var(--warning)" }}>
+                  🔓 AUTH OFF
+                </span>
+              )}
+            </div>
+            <div className="ui-row ui-row--wrap">
+              <code style={{ fontSize: 12, color: C.muted, background: C.bg, padding: "2px 8px", borderRadius: 3 }}>{app.base_path}</code>
+              <span style={{ fontSize: 11, color: C.muted }}>→ frontend calls this prefix + endpoint path</span>
+            </div>
           </div>
         </div>
         <div className="ui-row app-detail-header-actions">

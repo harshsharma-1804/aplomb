@@ -16,6 +16,10 @@ export type ToolCallRecord = {
   outcome: ToolCallOutcome;
   detail?: string;
   latency_ms?: number;
+  turn_id?: string;
+  app_id?: string;
+  endpoint_id?: string;
+  source?: "agent" | "mcp" | "verification";
 };
 
 export const aiToolCallRepo = {
@@ -30,6 +34,10 @@ export const aiToolCallRepo = {
       outcome:    entry.outcome,
       detail:     entry.detail ?? "",
       latency_ms: entry.latency_ms ?? 0,
+      turn_id:    entry.turn_id ?? null,
+      app_id:     entry.app_id ?? null,
+      endpoint_id: entry.endpoint_id ?? null,
+      source:     entry.source ?? "historical",
       created_at: now(),
     }).run();
   },

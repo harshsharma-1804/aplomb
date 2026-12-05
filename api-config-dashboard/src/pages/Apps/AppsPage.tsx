@@ -1,6 +1,6 @@
 import { Boxes, Copy, Plus, Search, Upload, RefreshCw, Pencil, Trash2 } from "lucide-react";
 import { useState, useEffect, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../api/client";
 import type { App, ListResult } from "../../api/types";
 import { Card, SectionHead, Table, Btn, Badge, Modal, Field, inputStyle, Spinner, ErrorBanner, Confirm, Stat, RowMenu, C } from "../../components";
@@ -11,7 +11,6 @@ export function AppsPage() {
   const [apps, setApps] = useState<App[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [showCreate, setShowCreate] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [cloneSource, setCloneSource] = useState<App | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<App | null>(null);
@@ -19,6 +18,18 @@ export function AppsPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const navigate = useNavigate();
   const { can } = useSession();
+  const [params, setParams] = useSearchParams();
+  const showCreate = can("manage:apps") && params.get("create") === "1";
+
+  function setShowCreate(open: boolean) {
+    setParams(current => {
+      const next = new URLSearchParams(current);
+      if (open) next.set("create", "1");
+      else next.delete("create");
+      return next;
+    }, { replace: true });
+  }
+
 
   async function load() {
     setLoading(true); setError("");

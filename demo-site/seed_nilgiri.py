@@ -13,6 +13,14 @@ Environment (all optional):
     NILGIRI_MODEL_PROVIDER    AI provider name, default "Litellm" (else the first active one)
     NILGIRI_VOICE             Deepgram Aura voice, default aura-2-thalia-en
     NILGIRI_POLICY_API        the policy API as the gateway reaches it, default http://host.docker.internal:3006
+    APLOMB_PUBLIC_URL         the gateway as website visitors reach it (written to config.js), default APLOMB_URL
+    DEMO_CONFIG_PATH          where to write config.js, default demo-site/site/config.js
+
+  Providers, created only when none with that name or driver exists yet (the console can change them afterwards):
+    NILGIRI_LLM_BASE_URL, NILGIRI_LLM_MODEL, NILGIRI_LLM_API_KEY
+                              an OpenAI-compatible model provider named NILGIRI_MODEL_PROVIDER (key optional)
+    DEEPGRAM_API_KEY          the Deepgram (speech to text) and Deepgram Aura (voices) providers, for calls
+    SEED_VOICE_WAIT_S         seconds to wait for the voice service to be ready, default 0
 
 Like Relay's Nilgiri demo, callers confirm their policy number and registered mobile first (intake, checked by the
 policy API's /verify), and Isha then answers about their own policy from /policy as a Verified record tool.
@@ -21,10 +29,10 @@ policy API's /verify), and Isha then answers about their own policy from /policy
 from __future__ import annotations
 
 import getpass
-import http.cookiejar
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -39,6 +47,13 @@ VOICE = os.environ.get("NILGIRI_VOICE", "aura-2-thalia-en")
 STT_MODEL = os.environ.get("NILGIRI_STT_MODEL", "nova-3-general")
 
 POLICY_API = os.environ.get("NILGIRI_POLICY_API", "http://host.docker.internal:3006").rstrip("/")
+PUBLIC_GATEWAY = (os.environ.get("APLOMB_PUBLIC_URL") or GATEWAY).rstrip("/")
+CONFIG_PATH = Path(os.environ.get("DEMO_CONFIG_PATH") or HERE / "site" / "config.js")
+LLM_BASE_URL = os.environ.get("NILGIRI_LLM_BASE_URL", "").strip()
+LLM_MODEL = os.environ.get("NILGIRI_LLM_MODEL", "").strip()
+LLM_API_KEY = os.environ.get("NILGIRI_LLM_API_KEY", "").strip()
+DEEPGRAM_API_KEY = os.environ.get("DEEPGRAM_API_KEY", "").strip()
+VOICE_WAIT_S = int(os.environ.get("SEED_VOICE_WAIT_S") or 0)
 POLICY_APP = "Nilgiri Policy API"
 POLICY_BASE = "/api/nilgiri/v1"
 
@@ -73,21 +88,32 @@ BEHAVIOUR = {
     "greeting": {"en": WELCOME},
     "ai_disclosure": {"en": "I'm an AI assistant, so for decisions on your own policy or claim our team has the final word."},
     "recording_disclosure": {},
+    # End chat and calls when the caller says goodbye (Behaviour → Ending the conversation).
+    "ending": {"chat": True, "voice": True, "common": True, "phrases": ["talk to you later"],
+               "goodbye": {"en": "Thank you for contacting Nilgiri Health Insurance. Take care, goodbye!"}},
 }
 KEYWORDS = ["Nilgiri", "Nilgiri Care", "cashless", "reimbursement", "pre-authorisation", "co-payment", "AYUSH",
             "OPD", "floater", "sum insured", "no-claim bonus", "TPA", "Silver", "Gold", "Platinum"]
 
 
 class Api:
+    """The admin API with the session cookie kept by hand: a production gateway marks it Secure, and the seed may talk
+    to it over plain HTTP inside Docker, where a cookie jar would never send it back."""
     def __init__(self) -> None:
-        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.cookies: dict[str, str] = {}
 
     def call(self, method: str, path: str, body: object = None) -> object:
         data = None if body is None else json.dumps(body).encode()
-        request = urllib.request.Request(GATEWAY + path, data=data, method=method, headers={"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json"}
+        if self.cookies:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+        request = urllib.request.Request(GATEWAY + path, data=data, method=method, headers=headers)
         try:
-            with self.opener.open(request, timeout=30) as response:
+            with urllib.request.urlopen(request, timeout=30) as response:
                 raw = response.read()
+                for cookie in response.headers.get_all("Set-Cookie") or []:
+                    name, _, value = cookie.split(";", 1)[0].partition("=")
+                    self.cookies[name.strip()] = value.strip()
         except urllib.error.HTTPError as error:
             detail = error.read().decode(errors="replace")[:400]
             sys.exit(f"{method} {path} failed ({error.code}): {detail}")
@@ -109,10 +135,12 @@ def main() -> None:
     username = os.environ.get("APLOMB_USERNAME") or input("Aplomb admin username: ")
     password = os.environ.get("APLOMB_PASSWORD") or getpass.getpass("Password: ")
     api.call("POST", "/auth/login", {"username": username, "password": password})
+    ensure_providers(api)  # before the license check: providers don't need one
 
     gateway = api.call("GET", "/__config/admin/agents/gateway")
     if not gateway.get("publish_chat"):
-        sys.exit("The license doesn't allow publishing chat agents. Import one with agent_chat in Tenant Settings → License & usage.")
+        sys.exit("The license doesn't allow publishing chat agents. Import one with agent_chat in Tenant Settings → License & usage, "
+                 "then run the seed again.")
 
     # Business and its knowledge (public: website visitors may see it).
     business = next((b for b in rows(api.call("GET", "/__config/admin/agents/businesses")) if b["name"] == BUSINESS), None)
@@ -133,7 +161,7 @@ def main() -> None:
         api.call("DELETE", f"/__config/admin/agents/knowledge/{doc_id}")
         print(f"  knowledge removed: {title}")
 
-    # Model and speech providers already set up in Tenant Settings.
+    # Model and speech providers (Tenant Settings).
     providers = [p for p in rows(api.call("GET", "/__config/admin/ai/providers")) if p.get("is_active")]
     model = next((p for p in providers if p["name"] == MODEL), providers[0] if providers else None)
     if not model:
@@ -141,6 +169,11 @@ def main() -> None:
     speech = [p for p in rows(api.call("GET", "/__config/admin/agents/speech-providers")) if p.get("is_active")]
     stt = next((p for p in speech if p["kind"] == "stt" and p.get("driver") == "deepgram"), None)
     tts = next((p for p in speech if p["kind"] == "tts" and p.get("driver") == "deepgram_tts"), None)
+    for _ in range(VOICE_WAIT_S // 5):  # the voice service may still be starting
+        if not (stt and tts and gateway.get("publish_voice")) or gateway.get("voice_runtime_ready"):
+            break
+        time.sleep(5)
+        gateway = api.call("GET", "/__config/admin/agents/gateway")
     voice_ok = bool(stt and tts and gateway.get("publish_voice") and gateway.get("voice_runtime_ready"))
     if not voice_ok:
         print("  voice: skipped (needs active Deepgram STT and Deepgram Aura providers, a browser_voice license and relay-voice)")
@@ -224,11 +257,40 @@ def main() -> None:
     else:
         row = api.call("POST", f"/__config/admin/agents/{agent_id}/deployments", deployment)
 
-    config = HERE / "site" / "config.js"
-    widget_config = {"gateway": GATEWAY, "deployments": {"nilgiri": row["id"]}}
-    config.write_text("window.DEMO_CONFIG = " + json.dumps(widget_config, indent=2) + ";\n")
+    widget_config = {"gateway": PUBLIC_GATEWAY, "deployments": {"nilgiri": row["id"]}}
+    CONFIG_PATH.write_text("window.DEMO_CONFIG = " + json.dumps(widget_config, indent=2) + ";\n")
     print(f"\nAgent {AGENT} ({agent_id}) with model {model['name']}; voice {'on' if voice_ok else 'off'}.")
-    print(f"Deployment {row['id']} allows {', '.join(ORIGINS)}; written to site/config.js.")
+    print(f"Deployment {row['id']} allows {', '.join(ORIGINS)}; written to {CONFIG_PATH}.")
+
+
+def secret_id(api: Api, name: str, value: str) -> str:
+    """The vault secret with this name, created with the value when missing (an existing one is left as it is)."""
+    found = next((s for s in rows(api.call("GET", "/__config/admin/secrets")) if s["name"] == name), None)
+    return (found or api.call("POST", "/__config/admin/secrets", {"name": name, "value": value,
+                                                                  "description": "Added by the Nilgiri seed"}))["id"]
+
+
+def ensure_providers(api: Api) -> None:
+    """Create the model and Deepgram providers from the environment, when they don't exist yet."""
+    if LLM_BASE_URL and LLM_MODEL:
+        if not any(p["name"] == MODEL for p in rows(api.call("GET", "/__config/admin/ai/providers"))):
+            fields = {"name": MODEL, "model": LLM_MODEL, "base_url": LLM_BASE_URL, "is_active": True}
+            if LLM_API_KEY:
+                fields["secret_id"] = secret_id(api, f"{MODEL} API key", LLM_API_KEY)
+            else:
+                fields["no_auth"] = True
+            api.call("POST", "/__config/admin/ai/providers", fields)
+            print(f"  AI provider: {MODEL} ({LLM_MODEL})")
+    if DEEPGRAM_API_KEY:
+        speech = rows(api.call("GET", "/__config/admin/agents/speech-providers"))
+        wanted = [("stt", "deepgram", "Deepgram", STT_MODEL), ("tts", "deepgram_tts", "Deepgram Aura", VOICE)]
+        for kind, driver, name, model in wanted:
+            if any(p["kind"] == kind and p.get("driver") == driver for p in speech):
+                continue
+            body = {"name": name, "kind": kind, "driver": driver, "model": model,
+                    "secret_id": secret_id(api, "Deepgram API key", DEEPGRAM_API_KEY)}
+            api.call("POST", "/__config/admin/agents/speech-providers", body)
+            print(f"  speech provider: {name} ({model})")
 
 
 POLICY_FIELDS = ["name", "member_id", "city", "plan", "policy_type", "sum_insured", "balance_sum_insured",

@@ -31,6 +31,9 @@ widget is tested the way a customer's website would use it. The pages are static
    `relay-voice` service. Running it again updates everything in place, and removes Nilgiri knowledge documents
    whose file was renamed or deleted.
 
+On a server, `docker-compose.dokploy.yml` runs the site, the policy API and the seed for you: see
+[Deploying Aplomb on Dokploy](../docs/deploy-dokploy.md).
+
 ## Trying it
 
 Isha first confirms who she is talking to: the policy number, then the registered mobile. The gateway checks them

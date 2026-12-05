@@ -1,0 +1,5 @@
+Relay runtime source bundled for relay-voice (relay-voice/Dockerfile.bundled), so a server can build the voice
+service without access to the Relay repository. Only the files the runtime image needs are copied.
+
+Relay commit: 40292b1 (Deepgram voices: Deepgram as a text-to-speech provider too)
+Update with:  tools/sync-relay-runtime.sh /path/to/relay-voice-agent-platform <commit>

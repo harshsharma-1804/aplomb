@@ -42,6 +42,11 @@ curl http://localhost:3004/__health
 
 Open `http://localhost:3004` and sign in with the bootstrap admin (seeded on first boot only, when no users exist — see `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD` below).
 
+### Deploying on a server (Dokploy)
+
+`docker-compose.dokploy.yml` runs Aplomb, voice calls and the Nilgiri demo on a Dokploy server, built from this
+repository. See [Deploying Aplomb on Dokploy](docs/deploy-dokploy.md).
+
 ### Alternative: split services
 
 `docker-compose.sqlite.yml` also defines split SQLite services — API on `:3003`, dashboard on `:5001` — plus an optional local Ollama container (`:11434`) for AI providers. The legacy `docker-compose.yml` (MongoDB + Redis, two-service) is kept for reference but is no longer the supported path.
@@ -85,6 +90,7 @@ orchestrator/
 │   ├── Dockerfile.sqlite
 │   └── .env.example
 ├── docs/screenshots/           # Screenshots and walkthrough GIFs
+├── docker-compose.dokploy.yml  # Server deploy on Dokploy, with the Nilgiri demo (docs/deploy-dokploy.md)
 ├── docker-compose.sqlite.yml   # Current stack: unified (:3004) or split services
 └── docker-compose.yml          # Legacy MongoDB/Redis stack (reference only)
 ```

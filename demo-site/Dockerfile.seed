@@ -1,0 +1,7 @@
+# One-shot job that sets up the Nilgiri demo in Aplomb (seed_nilgiri.py), for docker-compose.dokploy.yml.
+# Build from demo-site/.
+FROM python:3.12-alpine
+WORKDIR /seed
+COPY seed_nilgiri.py ./
+COPY knowledge ./knowledge
+CMD ["python", "-u", "seed_nilgiri.py"]

@@ -1,0 +1,56 @@
+# syntax=docker/dockerfile:1.7
+# relay-voice in one build: Relay's runtime (bundled in relay-runtime/, see relay-runtime/RELAY_VERSION) plus the
+# Aplomb voice gateway. Used by docker-compose.dokploy.yml, so a server can build it without the Relay repository.
+# Build from the repository root:  docker build -f relay-voice/Dockerfile.bundled .
+#
+# The first part follows relay-runtime/services/runtime/Dockerfile; keep them in step when updating Relay.
+
+FROM python:3.12-slim-bookworm
+
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /usr/local/bin/uv
+
+# libgomp: OpenMP for CTranslate2 (Whisper) and ONNX Runtime (Kokoro, embeddings). curl: the health check.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app/services/runtime
+
+COPY relay-runtime/services/runtime/pyproject.toml relay-runtime/services/runtime/uv.lock ./
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project
+COPY relay-runtime/services/runtime/README.md ./
+COPY relay-runtime/services/runtime/relay_runtime ./relay_runtime
+COPY relay-runtime/services/runtime/scripts ./scripts
+COPY relay-runtime/packages/agent-schema/agent.schema.json /app/packages/agent-schema/agent.schema.json
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev
+
+RUN useradd --create-home --uid 10001 relay \
+    && mkdir -p /home/relay/.cache \
+    && chown -R relay:relay /home/relay
+USER relay
+
+ENV PATH=/app/services/runtime/.venv/bin:$PATH \
+    HOME=/home/relay \
+    RELAY_MODEL_CACHE=/home/relay/.cache/relay \
+    HF_HOME=/home/relay/.cache/huggingface \
+    RELAY_HOST=127.0.0.1 \
+    RELAY_PORT=8765
+
+RUN python -c 'from relay_runtime.platform.speech_providers import SPEECH_KINDS; from relay_runtime.providers.registry import TTS_BUILDERS; assert SPEECH_KINDS.get("deepgram_tts") == "tts" and "deepgram_tts" in TTS_BUILDERS, "The bundled Relay runtime lacks Deepgram Aura support."'
+
+# The Aplomb voice gateway (the same files as relay-voice/Dockerfile).
+COPY --chown=relay:relay relay-voice/gateway.py /app/services/runtime/orchestrator_gateway.py
+COPY --chown=relay:relay relay-voice/orchestrator_voice_timing.py /app/services/runtime/orchestrator_voice_timing.py
+COPY --chown=relay:relay relay-voice/speech_test.py relay-voice/call_notices.py relay-voice/widget_voice_events.py relay-voice/provider-test.wav /app/services/runtime/
+
+# Listens on RELAY_HOST:RELAY_PORT (with host networking, set RELAY_HOST to Docker's bridge address, not 0.0.0.0).
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
+    CMD host="${RELAY_HOST:-127.0.0.1}"; [ "$host" = "0.0.0.0" ] && host=127.0.0.1; \
+        curl -fsS "http://${host}:${RELAY_PORT}/health" || exit 1
+
+CMD ["sh", "-c", "exec python -m uvicorn orchestrator_gateway:app --host \"$RELAY_HOST\" --port \"$RELAY_PORT\""]

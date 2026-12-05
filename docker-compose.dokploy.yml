@@ -1,0 +1,145 @@
+# Aplomb on Dokploy, with the Nilgiri Health Insurance demo (docs/deploy-dokploy.md).
+#
+# In Dokploy: a Compose service from this repository with Compose Path `./docker-compose.dokploy.yml`, the settings
+# from deploy/dokploy.env.example in its Environment tab (Dokploy writes them to .env, next to this file), and two
+# domains, both with HTTPS on:
+#   service `aplomb`     port 3002  ->  APLOMB_PUBLIC_URL  (console, admin API and the agent gateway)
+#   service `demo-site`  port 80    ->  DEMO_SITE_URL      (the Nilgiri test website with Isha)
+#
+# Dokploy's Traefik owns ports 80/443 and does HTTPS. Only relay-voice uses host networking: call audio is WebRTC
+# (UDP) straight to it. It listens on Docker's bridge address, which the gateway reaches through host.docker.internal
+# and the internet can't; the gateway is published on 127.0.0.1 only, for relay-voice.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  aplomb:
+    build:
+      context: .
+      dockerfile: api-orchestrator/Dockerfile.unified
+    restart: unless-stopped
+    environment:
+      DB_PATH: /app/data/orchestrator.db
+      PORT: "3002"
+      NODE_ENV: production   # Secure session cookies: the console must be opened over HTTPS
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in Dokploy's Environment tab}
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:?Set SECRETS_ENCRYPTION_KEY (exactly 32 characters) in Dokploy's Environment tab}
+      BOOTSTRAP_ADMIN_USERNAME: ${APLOMB_ADMIN_USERNAME:-admin}
+      BOOTSTRAP_ADMIN_PASSWORD: ${APLOMB_ADMIN_PASSWORD:?Set APLOMB_ADMIN_PASSWORD in Dokploy's Environment tab}
+      ORCH_PUBLIC_BASE_URL: ${APLOMB_PUBLIC_URL:?Set APLOMB_PUBLIC_URL in Dokploy's Environment tab}
+      # Hosts endpoints may call. Only used on first start; after that, edit the allowlist in the console.
+      UPSTREAM_HOST_ALLOWLIST: ${UPSTREAM_HOST_ALLOWLIST:-nilgiri-api}
+      ORCH_LICENSE_PUBLIC_KEY: ${ORCH_LICENSE_PUBLIC_KEY:-}
+      ORCH_LICENSE_ISSUER_URL: ${ORCH_LICENSE_ISSUER_URL:-}
+      AI_ENABLED: "true"
+      AI_BUILTIN_PROVIDER_ENABLED: ${AI_BUILTIN_PROVIDER_ENABLED:-false}   # the built-in one needs Ollama
+      ORCH_RELAY_URL: http://host.docker.internal:${RELAY_VOICE_PORT:-8766}
+      ORCH_RELAY_TOKEN: ${ORCH_RELAY_TOKEN:?Set ORCH_RELAY_TOKEN (32 characters or more) in Dokploy's Environment tab}
+      ORCH_RELAY_BROWSER_ICE_SERVERS: ${ORCH_RELAY_BROWSER_ICE_SERVERS:-[]}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    expose:
+      - "3002"
+    ports:
+      - "127.0.0.1:${APLOMB_LOCAL_PORT:-3012}:3002"   # for relay-voice (host networking); not reachable from outside
+    volumes:
+      - aplomb-data:/app/data   # SQLite database: keep it (and back it up)
+    networks:
+      - default
+      - dokploy-network
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3002/__health', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 6
+    logging: *logging
+
+  relay-voice:
+    build:
+      context: .
+      dockerfile: relay-voice/Dockerfile.bundled
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      ORCH_GATEWAY_URL: http://127.0.0.1:${APLOMB_LOCAL_PORT:-3012}
+      ORCH_RELAY_TOKEN: ${ORCH_RELAY_TOKEN:?Set ORCH_RELAY_TOKEN in Dokploy's Environment tab}
+      RELAY_ICE_SERVERS: ${RELAY_ICE_SERVERS:-}
+      # Docker's bridge address (docker0, what host.docker.internal points to). Change it if your Docker uses another
+      # one (`ip -4 addr show docker0`). 8766, because Relay's own runtime may already use 8765 on the same server.
+      RELAY_HOST: ${RELAY_VOICE_BIND:-172.17.0.1}
+      RELAY_PORT: ${RELAY_VOICE_PORT:-8766}
+    volumes:
+      - relay-models:/home/relay/.cache   # self-hosted speech models, if you add any: downloaded once
+    depends_on:
+      aplomb:
+        condition: service_healthy
+    logging: *logging
+
+  # Nilgiri's fictional policy API. Only the gateway reaches it (no published port): it serves personal data,
+  # even if made up.
+  nilgiri-api:
+    build:
+      context: ./demo-site/nilgiri-api
+    restart: unless-stopped
+    expose:
+      - "8000"
+    logging: *logging
+
+  demo-site:
+    build:
+      context: ./demo-site
+    restart: unless-stopped
+    expose:
+      - "80"
+    volumes:
+      - demo-config:/demo-config:ro
+    networks:
+      - default
+      - dokploy-network
+    logging: *logging
+
+  # Runs once per deploy, after the gateway is healthy: creates or updates the Nilgiri business, knowledge, policy
+  # app, Isha and her website deployment, and writes config.js for demo-site. Safe to repeat. Needs a license with
+  # agent_chat (browser_voice for calls) and a model provider; see docs/deploy-dokploy.md.
+  nilgiri-seed:
+    build:
+      context: ./demo-site
+      dockerfile: Dockerfile.seed
+    restart: "no"
+    environment:
+      APLOMB_URL: http://aplomb:3002
+      APLOMB_PUBLIC_URL: ${APLOMB_PUBLIC_URL}
+      APLOMB_USERNAME: ${APLOMB_ADMIN_USERNAME:-admin}
+      APLOMB_PASSWORD: ${APLOMB_ADMIN_PASSWORD}
+      DEMO_SITE_ORIGINS: ${DEMO_SITE_URL:?Set DEMO_SITE_URL in Dokploy's Environment tab}
+      DEMO_CONFIG_PATH: /demo-config/config.js
+      NILGIRI_POLICY_API: http://nilgiri-api:8000
+      NILGIRI_MODEL_PROVIDER: ${NILGIRI_MODEL_PROVIDER:-LiteLLM}
+      NILGIRI_LLM_BASE_URL: ${NILGIRI_LLM_BASE_URL:-}
+      NILGIRI_LLM_MODEL: ${NILGIRI_LLM_MODEL:-}
+      NILGIRI_LLM_API_KEY: ${NILGIRI_LLM_API_KEY:-}
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
+      NILGIRI_VOICE: ${NILGIRI_VOICE:-aura-2-thalia-en}
+      SEED_VOICE_WAIT_S: "120"
+    volumes:
+      - demo-config:/demo-config
+    depends_on:
+      aplomb:
+        condition: service_healthy
+      nilgiri-api:
+        condition: service_started
+    logging: *logging
+
+networks:
+  dokploy-network:
+    external: true
+
+volumes:
+  aplomb-data:
+  relay-models:
+  demo-config:

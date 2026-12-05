@@ -1,0 +1,385 @@
+"""Staff tools for speech providers: check a provider works, list its voices, speak a preview.
+
+Hosted services are called over HTTPS with the provider's key; Kokoro runs here, on this machine. Used by the
+console (through the registry) on Tenant settings > Speech providers and the agent's Voice tab.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import time
+import wave
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from relay_runtime.platform.speech_providers import CUSTOM_KINDS, LOCAL_KINDS, SPEECH_KINDS, SpeechChoice
+from relay_runtime.voice.pronunciations import apply_rules, compile_rules
+
+CARTESIA = "https://api.cartesia.ai"
+CARTESIA_VERSION = "2025-04-16"
+ELEVENLABS = "https://api.elevenlabs.io"
+DEEPGRAM = "https://api.deepgram.com"
+TIMEOUT = httpx.Timeout(20.0, connect=8.0)
+
+KOKORO_DIR = Path.home() / ".cache" / "pipecat" / "kokoro-onnx"
+KOKORO_LANGUAGES = {
+    "a": "en-us",
+    "b": "en-gb",
+    "e": "es",
+    "f": "fr-fr",
+    "h": "hi",
+    "i": "it",
+    "j": "ja",
+    "p": "pt-br",
+    "z": "cmn",
+}
+KOKORO_ACCENTS = {
+    "a": "American",
+    "b": "British",
+    "e": "Spanish",
+    "f": "French",
+    "h": "Hindi",
+    "i": "Italian",
+    "j": "Japanese",
+    "p": "Portuguese",
+    "z": "Mandarin",
+}
+
+
+class SpeechAdminError(RuntimeError):
+    """A problem to show the user (bad key, unknown voice, service down)."""
+
+
+def _need_key(choice: SpeechChoice) -> str:
+    if not choice.api_key:
+        where = "its secret in Tenant settings" if choice.label else f"the {choice.kind.upper()}_API_KEY in .env"
+        raise SpeechAdminError(f"No API key for {choice.label or choice.kind}: set {where}")
+    return choice.api_key
+
+
+def _http_error(service: str, r: httpx.Response) -> SpeechAdminError:
+    detail = r.text[:200].strip()
+    if r.status_code in (401, 403):
+        return SpeechAdminError(f"{service} rejected the API key ({r.status_code})")
+    return SpeechAdminError(f"{service} answered {r.status_code}: {detail}")
+
+
+# -- Kokoro (local) ---------------------------------------------------------------------------------------
+def _kokoro_files() -> tuple[Path, Path]:
+    return KOKORO_DIR / "kokoro-v1.0.onnx", KOKORO_DIR / "voices-v1.0.bin"
+
+
+def kokoro_voice_names() -> list[str]:
+    import numpy as np
+
+    _, voices = _kokoro_files()
+    if not voices.exists():
+        raise SpeechAdminError("Kokoro isn't downloaded yet: run `make models` (about 340 MB)")
+    with np.load(voices) as data:
+        return sorted(data.files)
+
+
+def _kokoro() -> Any:
+    """The same Kokoro the calls use (voice/shared_models.py): previews don't load a second copy."""
+    from relay_runtime.voice.shared_models import shared_kokoro
+
+    model, voices = _kokoro_files()
+    if not model.exists() or not voices.exists():
+        raise SpeechAdminError("Kokoro isn't downloaded yet: run `make models` (about 340 MB)")
+    return shared_kokoro(str(model), str(voices))
+
+
+def _kokoro_wav(text: str, voice: str, speed: float) -> bytes:
+    import numpy as np
+
+    kokoro = _kokoro()
+    if voice not in kokoro.get_voices():
+        raise SpeechAdminError(f"Kokoro has no voice {voice!r}")
+    samples, rate = kokoro.create(text, voice=voice, speed=speed, lang=KOKORO_LANGUAGES.get(voice[:1], "en-us"))
+    pcm = (np.clip(samples, -1, 1) * 32767).astype(np.int16).tobytes()
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return out.getvalue()
+
+
+# -- Custom (OpenAI-compatible) ----------------------------------------------------------------------------
+# OpenAI's standard voices; many compatible servers accept them too. Servers that list their own voices at
+# GET {base}/audio/voices (Kokoro-FastAPI, openedai-speech, ...) are asked first.
+OPENAI_VOICES = ["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse"]
+
+
+def _custom_headers(choice: SpeechChoice) -> dict[str, str]:
+    return {"Authorization": f"Bearer {choice.api_key}"} if choice.api_key else {}
+
+
+def _custom_url(choice: SpeechChoice, path: str) -> str:
+    if not choice.base_url:
+        raise SpeechAdminError("This custom provider has no base URL")
+    return f"{choice.base_url.rstrip('/')}/{path.lstrip('/')}"
+
+
+async def _custom_test(choice: SpeechChoice, http: httpx.AsyncClient) -> str:
+    r = await http.get(_custom_url(choice, "models"), headers=_custom_headers(choice))
+    if r.status_code == 404:
+        return "The server answers (it doesn't list models; check the model name with a preview)"
+    if r.status_code >= 400:
+        raise _http_error(choice.label or "The server", r)
+    try:
+        ids = [m.get("id") for m in r.json().get("data", []) if isinstance(m, dict)]
+    except ValueError:
+        ids = []
+    if ids and choice.model and choice.model not in ids:
+        return f"Reachable, but model {choice.model!r} isn't in its list ({', '.join(map(str, ids[:5]))}…)"
+    return f"Reachable; model {choice.model} is available" if ids else "Reachable"
+
+
+async def _custom_voices(choice: SpeechChoice) -> list[dict[str, str]]:
+    async with httpx.AsyncClient(timeout=TIMEOUT) as http:
+        try:
+            r = await http.get(_custom_url(choice, "audio/voices"), headers=_custom_headers(choice))
+            if r.status_code < 400:
+                body = r.json()
+                items = body.get("voices", body.get("data", [])) if isinstance(body, dict) else body
+                found = [
+                    {"id": v, "name": v, "description": ""}
+                    if isinstance(v, str)
+                    else {
+                        "id": v.get("id") or v.get("voice_id") or v.get("name"),
+                        "name": v.get("name") or v.get("id"),
+                        "description": "",
+                    }
+                    for v in items or []
+                ]
+                found = [v for v in found if v["id"]]
+                if found:
+                    return found
+        except (httpx.HTTPError, ValueError):
+            pass
+    return [{"id": v, "name": v.capitalize(), "description": "OpenAI standard voice"} for v in OPENAI_VOICES]
+
+
+async def _custom_preview(choice: SpeechChoice, text: str, voice: str | None, rate: float) -> tuple[bytes, str]:
+    async with httpx.AsyncClient(timeout=TIMEOUT) as http:
+        r = await http.post(
+            _custom_url(choice, "audio/speech"),
+            json={
+                "model": choice.model,
+                "input": text,
+                "voice": voice or "alloy",
+                "response_format": "wav",
+                "speed": min(max(rate, 0.25), 4.0),
+            },
+            headers=_custom_headers(choice),
+        )
+    if r.status_code >= 400:
+        raise _http_error(choice.label or "The speech server", r)
+    return r.content, r.headers.get("content-type", "audio/wav").split(";")[0]
+
+
+# -- Test ------------------------------------------------------------------------------------------------
+async def test(choice: SpeechChoice) -> dict[str, Any]:
+    started = time.monotonic()
+
+    def done(**extra: Any) -> dict[str, Any]:
+        return {"ok": True, "latencyMs": int((time.monotonic() - started) * 1000), **extra}
+
+    try:
+        if choice.kind == "kokoro":
+            names = await asyncio.to_thread(kokoro_voice_names)
+            return done(note=f"Runs on the voice runtime: {len(names)} voices available")
+        if choice.kind == "whisper":
+            return done(note="Runs on the voice runtime; the model downloads on first use (make models)")
+        if choice.kind in CUSTOM_KINDS:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as http:
+                return done(note=await _custom_test(choice, http))
+        key = _need_key(choice)
+        async with httpx.AsyncClient(timeout=TIMEOUT) as http:
+            if choice.kind in ("deepgram", "deepgram_tts"):
+                r = await http.get(f"{DEEPGRAM}/v1/projects", headers={"Authorization": f"Token {key}"})
+                service = "Deepgram"
+            elif choice.kind == "cartesia":
+                r = await http.get(
+                    f"{CARTESIA}/voices",
+                    params={"limit": 1},
+                    headers={"X-API-Key": key, "Cartesia-Version": CARTESIA_VERSION},
+                )
+                service = "Cartesia"
+            else:
+                r = await http.get(f"{ELEVENLABS}/v1/voices", headers={"xi-api-key": key})
+                service = "ElevenLabs"
+        if r.status_code >= 400:
+            raise _http_error(service, r)
+        return done(note=f"{service} accepted the key")
+    except SpeechAdminError as e:
+        return {"ok": False, "latencyMs": int((time.monotonic() - started) * 1000), "error": str(e)}
+    except httpx.HTTPError as e:
+        return {
+            "ok": False,
+            "latencyMs": int((time.monotonic() - started) * 1000),
+            "error": f"Could not reach the service: {e}",
+        }
+
+
+# -- Deepgram Aura ----------------------------------------------------------------------------------------
+# Used when Deepgram's model list can't be read; the voice id is also the model (aura-2-<name>-<language>).
+DEEPGRAM_VOICES = [
+    ("aura-2-thalia-en", "Thalia", "American English, feminine"),
+    ("aura-2-andromeda-en", "Andromeda", "American English, feminine"),
+    ("aura-2-helena-en", "Helena", "American English, feminine"),
+    ("aura-2-asteria-en", "Asteria", "American English, feminine"),
+    ("aura-2-luna-en", "Luna", "American English, feminine"),
+    ("aura-2-apollo-en", "Apollo", "American English, masculine"),
+    ("aura-2-arcas-en", "Arcas", "American English, masculine"),
+    ("aura-2-orion-en", "Orion", "American English, masculine"),
+    ("aura-2-draco-en", "Draco", "British English, masculine"),
+    ("aura-2-pandora-en", "Pandora", "British English, feminine"),
+    ("aura-2-celeste-es", "Celeste", "Spanish, feminine"),
+    ("aura-2-nestor-es", "Nestor", "Spanish, masculine"),
+]
+
+
+async def _deepgram_voices(key: str, http: httpx.AsyncClient) -> list[dict[str, str]]:
+    r = await http.get(f"{DEEPGRAM}/v1/models", headers={"Authorization": f"Token {key}"})
+    if r.status_code in (401, 403):
+        raise _http_error("Deepgram", r)
+    found: list[dict[str, str]] = []
+    if r.status_code < 400:
+        try:
+            for m in r.json().get("tts", []):
+                voice_id = m.get("canonical_name")
+                if not voice_id or not str(m.get("architecture", "")).startswith("aura"):
+                    continue
+                meta = m.get("metadata") or {}
+                tags = [t for t in meta.get("tags", []) if t in ("feminine", "masculine")]
+                languages = ", ".join(m.get("languages", [])[:2])
+                description = ", ".join(x for x in [meta.get("accent"), *tags, languages] if x)
+                found.append(
+                    {"id": voice_id, "name": str(m.get("name", voice_id)).capitalize(), "description": description}
+                )
+        except (ValueError, AttributeError):
+            found = []
+    if found:
+        unique: dict[str, dict[str, str]] = {}
+        for v in found:  # Deepgram lists each voice once per version: keep the first
+            unique.setdefault(v["id"], v)
+        return sorted(unique.values(), key=lambda v: (not v["id"].startswith("aura-2"), v["id"]))
+    return [{"id": i, "name": n, "description": d} for i, n, d in DEEPGRAM_VOICES]
+
+
+# -- Voices ----------------------------------------------------------------------------------------------
+async def voices(choice: SpeechChoice) -> list[dict[str, str]]:
+    if SPEECH_KINDS.get(choice.kind) != "tts":
+        raise SpeechAdminError(f"{choice.kind} is speech-to-text: it has no voices")
+    if choice.kind in CUSTOM_KINDS:
+        return await _custom_voices(choice)
+    if choice.kind == "kokoro":
+        names = await asyncio.to_thread(kokoro_voice_names)
+        return [
+            {
+                "id": n,
+                "name": n.split("_", 1)[-1].capitalize(),
+                "description": f"{KOKORO_ACCENTS.get(n[:1], '')} {'female' if n[1:2] == 'f' else 'male'}".strip(),
+            }
+            for n in names
+        ]
+    key = _need_key(choice)
+    async with httpx.AsyncClient(timeout=TIMEOUT) as http:
+        if choice.kind == "deepgram_tts":
+            return await _deepgram_voices(key, http)
+        if choice.kind == "cartesia":
+            r = await http.get(
+                f"{CARTESIA}/voices",
+                params={"limit": 100},
+                headers={"X-API-Key": key, "Cartesia-Version": CARTESIA_VERSION},
+            )
+            if r.status_code >= 400:
+                raise _http_error("Cartesia", r)
+            body = r.json()
+            items = body.get("data", []) if isinstance(body, dict) else body
+            return [
+                {"id": v["id"], "name": v.get("name", v["id"]), "description": v.get("language") or ""} for v in items
+            ]
+        r = await http.get(f"{ELEVENLABS}/v1/voices", headers={"xi-api-key": key})
+        if r.status_code >= 400:
+            raise _http_error("ElevenLabs", r)
+        return [
+            {
+                "id": v["voice_id"],
+                "name": v.get("name", v["voice_id"]),
+                "description": ", ".join(str(x) for x in (v.get("labels") or {}).values() if x),
+            }
+            for v in r.json().get("voices", [])
+        ]
+
+
+# -- Preview ---------------------------------------------------------------------------------------------
+async def preview(
+    choice: SpeechChoice,
+    text: str,
+    voice: str | None,
+    rate: float = 1.0,
+    language: str | None = None,
+    pronunciations: list[dict[str, str]] | None = None,
+) -> tuple[bytes, str]:
+    """Speak `text` with this voice; returns (audio, content type)."""
+    if SPEECH_KINDS.get(choice.kind) != "tts":
+        raise SpeechAdminError(f"{choice.kind} is speech-to-text: it can't speak")
+    text = apply_rules(text, compile_rules(pronunciations or []))
+    if choice.kind == "kokoro":
+        audio = await asyncio.to_thread(_kokoro_wav, text, voice or "af_heart", min(max(rate, 0.5), 2.0))
+        return audio, "audio/wav"
+    if choice.kind in CUSTOM_KINDS:
+        return await _custom_preview(choice, text, voice, rate)
+    if not voice:
+        raise SpeechAdminError("Choose a voice first")
+    key = _need_key(choice)
+    async with httpx.AsyncClient(timeout=TIMEOUT) as http:
+        if choice.kind == "cartesia":
+            body: dict[str, Any] = {
+                "model_id": choice.model or "sonic-3.6",
+                "transcript": text,
+                "voice": {"mode": "id", "id": voice},
+                "output_format": {"container": "wav", "encoding": "pcm_s16le", "sample_rate": 24000},
+                "language": (language or "en")[:2],
+            }
+            if rate != 1.0:
+                body["generation_config"] = {"speed": min(max(rate, 0.6), 1.5)}
+            r = await http.post(
+                f"{CARTESIA}/tts/bytes", json=body, headers={"X-API-Key": key, "Cartesia-Version": CARTESIA_VERSION}
+            )
+            if r.status_code >= 400:
+                raise _http_error("Cartesia", r)
+            return r.content, "audio/wav"
+        if choice.kind == "deepgram_tts":
+            params: dict[str, Any] = {"model": voice, "encoding": "linear16", "container": "wav", "sample_rate": 24000}
+            if rate != 1.0:
+                params["speed"] = min(max(rate, 0.7), 1.5)
+            r = await http.post(
+                f"{DEEPGRAM}/v1/speak", params=params, json={"text": text}, headers={"Authorization": f"Token {key}"}
+            )
+            if r.status_code >= 400:
+                raise _http_error("Deepgram", r)
+            return r.content, "audio/wav"
+        r = await http.post(
+            f"{ELEVENLABS}/v1/text-to-speech/{voice}",
+            params={"output_format": "mp3_44100_128"},
+            json={
+                "text": text,
+                "model_id": choice.model or "eleven_flash_v2_5",
+                "voice_settings": {"speed": min(max(rate, 0.7), 1.2)},
+            },
+            headers={"xi-api-key": key},
+        )
+        if r.status_code >= 400:
+            raise _http_error("ElevenLabs", r)
+        return r.content, "audio/mpeg"
+
+
+__all__ = ["LOCAL_KINDS", "SpeechAdminError", "preview", "test", "voices"]

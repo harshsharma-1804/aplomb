@@ -158,7 +158,8 @@ def main() -> None:
     providers = [p for p in rows(api.call("GET", "/__config/admin/ai/providers")) if p.get("is_active")]
     model = next((p for p in providers if p["name"] == MODEL), providers[0] if providers else None)
     if not model:
-        sys.exit("Add an AI provider in Tenant Settings → AI Providers first.")
+        print("  model: none yet (add an AI provider in Tenant Settings → AI Providers and choose it for Isha, "
+              "or run the seed again); Isha won't answer until then")
     speech = [p for p in rows(api.call("GET", "/__config/admin/agents/speech-providers")) if p.get("is_active")]
     stt = next((p for p in speech if p["kind"] == "stt" and p.get("driver") == "deepgram"), None)
     tts = next((p for p in speech if p["kind"] == "tts" and p.get("driver") == "deepgram_tts"), None)
@@ -196,7 +197,10 @@ def main() -> None:
     agent = next((a for a in rows(api.call("GET", "/__config/admin/ai/bots")) if a["name"] == AGENT), None)
     agent = agent or api.call("POST", "/__config/admin/ai/bots", {"name": AGENT})
     agent_id = agent["id"]
-    api.call("PUT", f"/__config/admin/ai/bots/{agent_id}", {"allowed_provider_ids": [model["id"]]})
+    if agent.get("allowed_provider_ids"):  # chosen in the console: keep it
+        model = next((p for p in providers if p["id"] in agent["allowed_provider_ids"]), model)
+    elif model:
+        api.call("PUT", f"/__config/admin/ai/bots/{agent_id}", {"allowed_provider_ids": [model["id"]]})
     api.call("PUT", f"/__config/admin/ai/bots/{agent_id}", {"app_permissions": {policy_app["id"]: {"read": True, "write": True}}})
     api.call("PUT", f"/__config/admin/agents/{agent_id}/behaviour", {"persona": PERSONA, "rules": RULES, "behaviour": BEHAVIOUR})
     voice = None
@@ -252,7 +256,7 @@ def main() -> None:
 
     widget_config = {"gateway": PUBLIC_GATEWAY, "deployments": {"nilgiri": row["id"]}}
     CONFIG_PATH.write_text("window.DEMO_CONFIG = " + json.dumps(widget_config, indent=2) + ";\n")
-    print(f"\nAgent {AGENT} ({agent_id}) with model {model['name']}; voice {'on' if voice_ok else 'off'}.")
+    print(f"\nAgent {AGENT} ({agent_id}) with model {model['name'] if model else 'none yet'}; voice {'on' if voice_ok else 'off'}.")
     print(f"Deployment {row['id']} allows {', '.join(ORIGINS)}; written to {CONFIG_PATH}.")
 
 

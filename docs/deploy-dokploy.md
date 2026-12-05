@@ -64,7 +64,9 @@ mobile; test policyholders are listed in `demo-site/README.md` (e.g. NH-204518 w
 
 `demo-site/seed_nilgiri.py`, through the admin API with the admin account:
 
-- uses the providers you added in the console; it never creates providers or secrets;
+- uses the providers you added in the console; it never creates providers or secrets. With no model provider yet
+  it still sets everything up (Isha just can't answer until one is chosen); the model you pick for Isha in the
+  console is kept on later deploys;
 - creates or updates the Nilgiri business and knowledge, the **Nilgiri Policy API** app (pointing at `nilgiri-api`),
   the agent Isha (intake, policy tool, goodbye ending) and her website deployment, allowed on `DEMO_SITE_URL`;
 - writes `config.js` (the gateway address and deployment ID) into the `demo-config` volume that `demo-site` serves.
@@ -89,7 +91,7 @@ and `relay-voice` is ready (the seed waits up to two minutes for it).
 | --- | --- |
 | Signing in to the console does nothing | Open it over HTTPS: production session cookies are Secure. |
 | `nilgiri-seed` log: license doesn't allow publishing chat agents | Import the license (above) and Deploy again. |
-| `nilgiri-seed` log: add an AI provider | Add an active provider in Tenant Settings → AI Providers, then Deploy. |
+| `model: none yet` in the seed log | Isha exists but can't answer: add an active provider in Tenant Settings → AI Providers and choose it for Isha, or Deploy again and the seed attaches it. |
 | Demo page says the agent isn't available / blocked origin | `DEMO_SITE_URL` must be exactly the page's origin (scheme, host, no trailing slash). Deploy again after changing it. |
 | `voice: skipped` in the seed log | Active Deepgram and Deepgram Aura speech providers, `browser_voice` in the license, and `relay-voice` running (its log in Dokploy). |
 | Calls connect but there is no sound | UDP 32768–60999 open in the server's firewall; for callers behind strict networks add a TURN server to both ICE settings. |

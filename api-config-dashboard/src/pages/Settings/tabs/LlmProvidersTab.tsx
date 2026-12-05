@@ -75,7 +75,8 @@ export function LlmProvidersTab() {
         { key: "_actions", label: "Actions", render: (_, row) => {
           const provider = row as unknown as AiProvider;
           return editable && <div className="ui-row" style={{ flexWrap: "wrap" }}>
-            <Btn variant="secondary" size="sm" onClick={() => setDraft({ ...provider, id: provider._id })}><Edit />Edit</Btn>
+            <Btn variant="secondary" size="sm" onClick={() => setDraft({ id: provider._id, name: provider.name, base_url: provider.base_url,
+              model: provider.model, secret_id: provider.secret_id ?? null })}><Edit />Edit</Btn>
             <Btn variant="ghost" size="sm" disabled={toggling !== ""} onClick={() => void toggle(provider)}>
               {provider.is_active ? "Deactivate" : "Activate"}
             </Btn>
@@ -110,6 +111,8 @@ function AiProviderEditor({ initial, secrets, onClose, onSave }: {
   const [result, setResult] = useState<ProviderTest>();
   const [error, setError] = useState("");
   const endpoint = draft.id ? `${path}/${draft.id}` : path;
+  // Only what the form edits: a stale field from the provider list (such as no_auth) must not override the key.
+  const body = { name: draft.name, base_url: draft.base_url, model: draft.model, secret_id: draft.secret_id };
 
   function update(patch: Partial<Draft>) {
     setDraft(previous => ({ ...previous, ...patch }));
@@ -145,7 +148,7 @@ function AiProviderEditor({ initial, secrets, onClose, onSave }: {
     setWorking("save");
     setError("");
     try {
-      onSave(draft.id ? await api.put<AiProvider>(endpoint, draft) : await api.post<AiProvider>(endpoint, draft));
+      onSave(draft.id ? await api.put<AiProvider>(endpoint, body) : await api.post<AiProvider>(endpoint, body));
     } catch (err) { setError(String(err)); }
     finally { setWorking(undefined); }
   }
@@ -154,7 +157,7 @@ function AiProviderEditor({ initial, secrets, onClose, onSave }: {
     setWorking("test");
     setResult(undefined);
     setError("");
-    try { setResult(await api.post<ProviderTest>(`${endpoint}/test`, draft)); }
+    try { setResult(await api.post<ProviderTest>(`${endpoint}/test`, body)); }
     catch (err) { setError(String(err)); }
     finally { setWorking(undefined); }
   }

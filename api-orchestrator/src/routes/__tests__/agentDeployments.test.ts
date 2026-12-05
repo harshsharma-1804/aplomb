@@ -882,6 +882,14 @@ describe("Agent deployments", () => {
     expect(aiProviderRepo.getFullRow(getDb(), id)?.model).toBe("alias-a");
     expect((await request(ai + "/" + id, { headers, method: "PUT", body: { model: "alias-b", secret_id: null } })).json())
       .toMatchObject({ id, model: "alias-b", secret_id: null });
+    // Editing a keyless provider: the client may echo no_auth: true from the list while sending the chosen key.
+    const key = secretRepo.create(getDb(), { name: "Provider lifecycle key", ...encryptSecret("lifecycle-test-credential") });
+    try {
+      expect((await request(ai + "/" + id, { headers, method: "PUT", body: { no_auth: true, secret_id: key.id } })).json())
+        .toMatchObject({ id, secret_id: key.id });
+      expect((await request(ai + "/" + id, { headers, method: "PUT", body: { no_auth: true } })).json())
+        .toMatchObject({ id, secret_id: null });
+    } finally { secretRepo.delete(getDb(), key.id); }
     expect((await request(ai + "/" + id, { headers, method: "PUT", body: { is_active: false } })).json())
       .toMatchObject({ id, is_active: false });
 

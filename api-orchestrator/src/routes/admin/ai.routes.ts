@@ -25,7 +25,10 @@ function providerFields(input: unknown, existing?: ReturnType<typeof aiProviderR
   const model = update.model === undefined ? existing?.model : update.model;
   const base = update.base_url === undefined ? existing?.base_url : update.base_url;
   const is_active = update.is_active === undefined ? existing?.is_active ?? true : update.is_active;
-  const secret_id = update.no_auth === true ? null : update.secret_id === undefined ? existing?.secret_id : update.secret_id;
+  // A chosen vault key always wins: `no_auth` only means "no key" when no key is sent (a client may echo the
+  // `no_auth: true` it read for a keyless provider while the user picks a key).
+  const secret_id = typeof update.secret_id === "string" && update.secret_id ? update.secret_id
+    : update.no_auth === true ? null : update.secret_id === undefined ? existing?.secret_id : update.secret_id;
   if (typeof name !== "string" || !name.trim() || name.length > 160 || typeof model !== "string" || !model.trim()
     || model.length > 240 || typeof base !== "string" || base.length > 2048 || typeof is_active !== "boolean"
     || !(secret_id === null || (typeof secret_id === "string" && secretRepo.findById(getDb(), secret_id)))) return;

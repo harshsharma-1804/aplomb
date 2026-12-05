@@ -1,3 +1,19 @@
+.activity-page__body > * {
+  flex-shrink: 0;
+}
+
+.activity-page__body:focus-visible {
+  outline-offset: -2px;
+}
+
+.ui-overlay:has(> .ui-modal > .ui-modal__body > .activity-event-details) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.activity-event-details {
+  overflow-wrap: anywhere;
+}
+
 .activity-stat-grid,.activity-chart-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(165px,1fr))}
 .activity-chart-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
 .activity-chart-grid > .ui-card{min-width:0}

@@ -101,7 +101,7 @@ export function ActivityPage() {
       <div><h1>Activity</h1><p className="ui-muted">Review gateway requests, agent conversations, and tool calls.</p></div>
       <Btn variant="secondary" onClick={() => { setPage(1); refresh(value => value + 1); }}><RefreshCw />Refresh</Btn>
     </div>
-    <div className="ui-page__body ui-stack">
+    <div className="ui-page__body ui-stack activity-page__body" role="region" aria-label="Activity results" tabIndex={0}>
       <div className="activity-toolbar">
         <div className="ui-seg activity-toolbar__types" aria-label="Activity type">
           {FILTERS.map(([value, text]) => <button key={value} type="button" aria-pressed={kind === value}
@@ -169,7 +169,7 @@ function ActivityDetail({ event, onClose }: { event: Activity; onClose: () => vo
 
   const measured = detail ?? event;
   return <Modal title={event.agent_name || event.app_name || KIND_LABELS[event.kind]} onClose={onClose} width={800}>
-    <div className="ui-stack">
+    <div className="ui-stack activity-event-details">
       <div className="ui-row"><strong>{event.target}</strong><Badge text={event.status === null ? event.outcome : String(event.status)} /></div>
       <div className="ui-muted">{SOURCE_LABELS[event.source] ?? event.source} · Total {formatTime(measured.duration_ms)} · Started {new Date(measured.started_at ?? measured.created_at).toLocaleString()}</div>
       {measured.response_ms != null && <div>{measured.target === "voice" ? "End of speech to first audio" : "Time to response"} · <strong>{formatTime(measured.response_ms)}</strong></div>}

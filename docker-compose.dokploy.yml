@@ -105,7 +105,8 @@ services:
 
   # Runs once per deploy, after the gateway is healthy: creates or updates the Nilgiri business, knowledge, policy
   # app, Isha and her website deployment, and writes config.js for demo-site. Safe to repeat. Needs a license with
-  # agent_chat (browser_voice for calls) and a model provider; see docs/deploy-dokploy.md.
+  # agent_chat (browser_voice for calls) and the providers added in the console (never from the environment); see
+  # docs/deploy-dokploy.md.
   nilgiri-seed:
     build:
       context: ./demo-site
@@ -119,12 +120,6 @@ services:
       DEMO_SITE_ORIGINS: ${DEMO_SITE_URL:?Set DEMO_SITE_URL in Dokploy's Environment tab}
       DEMO_CONFIG_PATH: /demo-config/config.js
       NILGIRI_POLICY_API: http://nilgiri-api:8000
-      NILGIRI_MODEL_PROVIDER: ${NILGIRI_MODEL_PROVIDER:-LiteLLM}
-      NILGIRI_LLM_BASE_URL: ${NILGIRI_LLM_BASE_URL:-}
-      NILGIRI_LLM_MODEL: ${NILGIRI_LLM_MODEL:-}
-      NILGIRI_LLM_API_KEY: ${NILGIRI_LLM_API_KEY:-}
-      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
-      NILGIRI_VOICE: ${NILGIRI_VOICE:-aura-2-thalia-en}
       SEED_VOICE_WAIT_S: "120"
     volumes:
       - demo-config:/demo-config

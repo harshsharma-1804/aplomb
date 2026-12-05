@@ -22,7 +22,8 @@ server needs no SSH access and no other repository.
 - A **license** with `agent_chat` (and `browser_voice` for calls). Licenses are tied to the installation ID Aplomb
   creates on its first start, so you import it after the first deploy. You need the license **public key** now.
 - A model provider (any OpenAI-compatible endpoint: LiteLLM, OpenAI, a self-hosted model) and, for calls, a
-  Deepgram API key. The seed can create both from the environment, or you add them in the console.
+  Deepgram API key. You add both in the console after the first deploy: providers and keys are never set in
+  the environment.
 
 ## Deploy
 
@@ -40,15 +41,20 @@ server needs no SSH access and no other repository.
    - your demo name → service `demo-site`, port `80` (the same address as `DEMO_SITE_URL`).
 4. **Deploy**. The first build takes several minutes (the console, and the voice runtime's Python packages).
 
-## First deploy: import the license, then seed again
+## First deploy: set up the console, then seed again
 
-On the first deploy the seed creates the providers from the environment and stops at the license check (its log
-says so, under the `nilgiri-seed` container in Dokploy's Logs). Then:
+On the first deploy the seed stops at the license check (its log says so, under the `nilgiri-seed` container in
+Dokploy's Logs). Then, in the console:
 
 1. Open `APLOMB_PUBLIC_URL` and sign in with `APLOMB_ADMIN_USERNAME` / `APLOMB_ADMIN_PASSWORD` (it asks you to
    change the password; the seed keeps using the one in the Environment tab, so update it there too).
 2. **Tenant Settings → License & usage**: copy the installation ID, issue a license for it, and import it.
-3. **Deploy** again. The seed runs on every deploy and now finishes: its log ends with
+3. **Secrets**: add the model provider's API key and the Deepgram API key.
+4. **Tenant Settings → AI Providers**: add the model provider with its key. The seed uses the active provider named
+   `Litellm`, or else the first active one.
+5. For calls, the speech providers: **Deepgram** (speech to text) and **Deepgram Aura** (text to speech), both with
+   the Deepgram key.
+6. **Deploy** again. The seed runs on every deploy and now finishes: its log ends with
    `Agent Isha · Nilgiri Health Insurance (…) with model …; voice on.`
 
 Open `DEMO_SITE_URL` and choose **Nilgiri Health Insurance**. Isha first checks the policy number and registered
@@ -58,9 +64,7 @@ mobile; test policyholders are listed in `demo-site/README.md` (e.g. NH-204518 w
 
 `demo-site/seed_nilgiri.py`, through the admin API with the admin account:
 
-- creates the model provider (`NILGIRI_MODEL_PROVIDER`, from `NILGIRI_LLM_*`) and the **Deepgram** and **Deepgram
-  Aura** speech providers (from `DEEPGRAM_API_KEY`) when none exist, with the keys in the vault. Existing providers
-  are left as they are, so later changes in the console are kept;
+- uses the providers you added in the console; it never creates providers or secrets;
 - creates or updates the Nilgiri business and knowledge, the **Nilgiri Policy API** app (pointing at `nilgiri-api`),
   the agent Isha (intake, policy tool, goodbye ending) and her website deployment, allowed on `DEMO_SITE_URL`;
 - writes `config.js` (the gateway address and deployment ID) into the `demo-config` volume that `demo-site` serves.
@@ -85,9 +89,9 @@ and `relay-voice` is ready (the seed waits up to two minutes for it).
 | --- | --- |
 | Signing in to the console does nothing | Open it over HTTPS: production session cookies are Secure. |
 | `nilgiri-seed` log: license doesn't allow publishing chat agents | Import the license (above) and Deploy again. |
-| `nilgiri-seed` log: add an AI provider | Set `NILGIRI_LLM_BASE_URL` and `NILGIRI_LLM_MODEL` (and the key), or add a provider in the console, then Deploy. |
+| `nilgiri-seed` log: add an AI provider | Add an active provider in Tenant Settings → AI Providers, then Deploy. |
 | Demo page says the agent isn't available / blocked origin | `DEMO_SITE_URL` must be exactly the page's origin (scheme, host, no trailing slash). Deploy again after changing it. |
-| `voice: skipped` in the seed log | Deepgram key, `browser_voice` in the license, and `relay-voice` running (its log in Dokploy). |
+| `voice: skipped` in the seed log | Active Deepgram and Deepgram Aura speech providers, `browser_voice` in the license, and `relay-voice` running (its log in Dokploy). |
 | Calls connect but there is no sound | UDP 32768–60999 open in the server's firewall; for callers behind strict networks add a TURN server to both ICE settings. |
 | `relay-voice` keeps restarting: cannot assign requested address | `RELAY_VOICE_BIND` must be the server's `docker0` address (`ip -4 addr show docker0`). |
 | Isha can't verify callers | In the console, **Upstream allowlist** must contain `nilgiri-api` (set on first start from `UPSTREAM_HOST_ALLOWLIST`). |

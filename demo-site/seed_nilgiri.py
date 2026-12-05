@@ -15,12 +15,10 @@ Environment (all optional):
     NILGIRI_POLICY_API        the policy API as the gateway reaches it, default http://host.docker.internal:3006
     APLOMB_PUBLIC_URL         the gateway as website visitors reach it (written to config.js), default APLOMB_URL
     DEMO_CONFIG_PATH          where to write config.js, default demo-site/site/config.js
-
-  Providers, created only when none with that name or driver exists yet (the console can change them afterwards):
-    NILGIRI_LLM_BASE_URL, NILGIRI_LLM_MODEL, NILGIRI_LLM_API_KEY
-                              an OpenAI-compatible model provider named NILGIRI_MODEL_PROVIDER (key optional)
-    DEEPGRAM_API_KEY          the Deepgram (speech to text) and Deepgram Aura (voices) providers, for calls
     SEED_VOICE_WAIT_S         seconds to wait for the voice service to be ready, default 0
+
+Providers and their API keys are never taken from the environment: add them in the console first (Tenant Settings →
+AI Providers and Speech providers, keys in Secrets) and the seed uses the active ones.
 
 Like Relay's Nilgiri demo, callers confirm their policy number and registered mobile first (intake, checked by the
 policy API's /verify), and Isha then answers about their own policy from /policy as a Verified record tool.
@@ -49,10 +47,6 @@ STT_MODEL = os.environ.get("NILGIRI_STT_MODEL", "nova-3-general")
 POLICY_API = os.environ.get("NILGIRI_POLICY_API", "http://host.docker.internal:3006").rstrip("/")
 PUBLIC_GATEWAY = (os.environ.get("APLOMB_PUBLIC_URL") or GATEWAY).rstrip("/")
 CONFIG_PATH = Path(os.environ.get("DEMO_CONFIG_PATH") or HERE / "site" / "config.js")
-LLM_BASE_URL = os.environ.get("NILGIRI_LLM_BASE_URL", "").strip()
-LLM_MODEL = os.environ.get("NILGIRI_LLM_MODEL", "").strip()
-LLM_API_KEY = os.environ.get("NILGIRI_LLM_API_KEY", "").strip()
-DEEPGRAM_API_KEY = os.environ.get("DEEPGRAM_API_KEY", "").strip()
 VOICE_WAIT_S = int(os.environ.get("SEED_VOICE_WAIT_S") or 0)
 POLICY_APP = "Nilgiri Policy API"
 POLICY_BASE = "/api/nilgiri/v1"
@@ -135,7 +129,6 @@ def main() -> None:
     username = os.environ.get("APLOMB_USERNAME") or input("Aplomb admin username: ")
     password = os.environ.get("APLOMB_PASSWORD") or getpass.getpass("Password: ")
     api.call("POST", "/auth/login", {"username": username, "password": password})
-    ensure_providers(api)  # before the license check: providers don't need one
 
     gateway = api.call("GET", "/__config/admin/agents/gateway")
     if not gateway.get("publish_chat"):
@@ -261,36 +254,6 @@ def main() -> None:
     CONFIG_PATH.write_text("window.DEMO_CONFIG = " + json.dumps(widget_config, indent=2) + ";\n")
     print(f"\nAgent {AGENT} ({agent_id}) with model {model['name']}; voice {'on' if voice_ok else 'off'}.")
     print(f"Deployment {row['id']} allows {', '.join(ORIGINS)}; written to {CONFIG_PATH}.")
-
-
-def secret_id(api: Api, name: str, value: str) -> str:
-    """The vault secret with this name, created with the value when missing (an existing one is left as it is)."""
-    found = next((s for s in rows(api.call("GET", "/__config/admin/secrets")) if s["name"] == name), None)
-    return (found or api.call("POST", "/__config/admin/secrets", {"name": name, "value": value,
-                                                                  "description": "Added by the Nilgiri seed"}))["id"]
-
-
-def ensure_providers(api: Api) -> None:
-    """Create the model and Deepgram providers from the environment, when they don't exist yet."""
-    if LLM_BASE_URL and LLM_MODEL:
-        if not any(p["name"] == MODEL for p in rows(api.call("GET", "/__config/admin/ai/providers"))):
-            fields = {"name": MODEL, "model": LLM_MODEL, "base_url": LLM_BASE_URL, "is_active": True}
-            if LLM_API_KEY:
-                fields["secret_id"] = secret_id(api, f"{MODEL} API key", LLM_API_KEY)
-            else:
-                fields["no_auth"] = True
-            api.call("POST", "/__config/admin/ai/providers", fields)
-            print(f"  AI provider: {MODEL} ({LLM_MODEL})")
-    if DEEPGRAM_API_KEY:
-        speech = rows(api.call("GET", "/__config/admin/agents/speech-providers"))
-        wanted = [("stt", "deepgram", "Deepgram", STT_MODEL), ("tts", "deepgram_tts", "Deepgram Aura", VOICE)]
-        for kind, driver, name, model in wanted:
-            if any(p["kind"] == kind and p.get("driver") == driver for p in speech):
-                continue
-            body = {"name": name, "kind": kind, "driver": driver, "model": model,
-                    "secret_id": secret_id(api, "Deepgram API key", DEEPGRAM_API_KEY)}
-            api.call("POST", "/__config/admin/agents/speech-providers", body)
-            print(f"  speech provider: {name} ({model})")
 
 
 POLICY_FIELDS = ["name", "member_id", "city", "plan", "policy_type", "sum_insured", "balance_sum_insured",

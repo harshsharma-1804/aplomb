@@ -107,7 +107,8 @@ select **Save widget**. The same embed code loads the design on the next page lo
 Keep the `launcher`, `panel`, `messages`, and `composer` slots and arrange them with HTML. The
 `messages` and `composer` slots belong inside the panel. Optional slots such as `input`, `send`,
 and `voice` let you place controls within the composer. The runtime supplies controls for slots omitted
-from the layout. Add `data-widget-label` to rename buttons or change the input prompt.
+from the layout. Add `data-widget-label` to rename buttons or change the input prompt. The deployment's **Launcher
+text**, when set, replaces the launcher's label.
 An optional `expand` button goes inside the panel and an optional `mute` button inside the composer; without them
 the runtime adds its own next to `close` and next to `voice`. Expanded, the runtime centers the panel. On a call it
 puts the captions in the left half (the full transcript is in `.voice-transcript`), hides the header except its

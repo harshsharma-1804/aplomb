@@ -109,7 +109,7 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
               </Field>
             </div>
             <div className="deployment-editor__pair">
-              <Field label="Launcher text">
+              <Field label="Launcher text" hint={custom ? "Replaces the design’s own launcher label." : undefined}>
                 <input className="ui-input" maxLength={40} placeholder={deployment.chat ? "Chat with us" : "Talk to us"}
                   value={appearance.widget_launcher_text ?? ""} onChange={event => update({ widget_launcher_text: event.target.value })} />
               </Field>

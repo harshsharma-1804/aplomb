@@ -322,7 +322,9 @@ export const agentWidget = String.raw`
   let customLayout = false;
   let designExpand = false;
   let designMute = false;
-  const fallbackLauncher = () => settings?.widget_launcher_text || (settings?.voice && !settings?.chat ? "Talk to us" : "Chat with us");
+  // The launcher's text: the deployment's Launcher text when set, else the design's own label, else the default.
+  const launcherText = () => settings?.widget_launcher_text
+    || label(launcher, settings?.voice && !settings?.chat ? "Talk to us" : "Chat with us");
   const label = (node, fallback) => node.dataset.widgetLabel || fallback;
 
   function renderDesign(design) {
@@ -390,7 +392,7 @@ export const agentWidget = String.raw`
     }
     input.placeholder = label(input, "Type a message");
     input.setAttribute("aria-label", input.placeholder);
-    launcher.textContent = label(launcher, fallbackLauncher());
+    launcher.textContent = launcherText();
     close.hidden = inline;
     updateVoiceButton();
     designStyle.textContent = scopeCss(design.css, thisWidget);
@@ -640,7 +642,7 @@ export const agentWidget = String.raw`
     subtitle.textContent = settings.widget_subtitle ?? "AI assistant";
     subtitle.hidden = !subtitle.textContent;
     panel.setAttribute("aria-label", title.textContent + " assistant");
-    launcher.textContent = label(launcher, fallbackLauncher());
+    launcher.textContent = launcherText();
     const theme = settings.widget_theme || "dark";
     host.dataset.widgetTheme = theme;
     panel.dataset.theme = theme;

@@ -142,6 +142,8 @@ export const agentWidget = String.raw`
   const settingsStyle = sheet("");
   const designStyle = sheet("");
   const shell = make("div", "", host, mount ? "shell inline" : "shell");
+  // Hidden until the deployment's settings and design are applied, so the default look never flashes first.
+  shell.hidden = !preview;
   const panel = make("section", "", shell, "panel standard");
   panel.hidden = !mount;
   panel.setAttribute("aria-label", "AI assistant");
@@ -560,7 +562,7 @@ export const agentWidget = String.raw`
         : settings.access === "session" && !authenticated ? "Sign in to start a conversation." : "");
       if (settings.widget_design) renderDesign(settings.widget_design);
     } catch (error) { show(error.message); }
-    finally { loadingConfig = false; updateControls(); }
+    finally { loadingConfig = false; updateControls(); shell.hidden = false; }
   };
   launcher.onclick = () => {
     panel.hidden = !panel.hidden;

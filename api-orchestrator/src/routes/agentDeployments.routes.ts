@@ -130,7 +130,8 @@ router.use((_req, res, next) => {
 });
 
 router.get("/widget.js", (_req, res) => {
-  res.type("application/javascript").setHeader("Cache-Control", "public, max-age=300");
+  // Browsers check for a new version on every page load (a 304 when unchanged), so a deploy reaches sites at once.
+  res.type("application/javascript").setHeader("Cache-Control", "no-cache");
   res.send(agentWidget);
 });
 

@@ -66,7 +66,9 @@ Copy the generated widget script from **Deploy**, for example:
         data-deployment="ad_example" data-container="website-agent"></script>
 ```
 
-Omit `data-container` for the floating launcher. In **Deploy → Edit → Appearance**, set the widget title, subtitle, launcher text, theme, color, position, and fallback greeting. Use CSS parts `panel`, `launcher`, and `messages` on `.orchestrator-agent-widget` for additional styling.
+Omit `data-container` for the floating launcher. In **Deploy → Customize widget → Appearance**, set the widget title, subtitle, launcher text, theme, color, position, and fallback greeting.
+
+The widget is plain HTML in your page (no iframe or shadow root), inside `<div class="orchestrator-agent-widget">`, so your site's CSS can restyle it. Its own styles are scoped to that element with zero specificity for the scope, so a selector that names it wins, for example `.orchestrator-agent-widget .launcher { border-radius: 4px; }`. The widget color is the `--accent` custom property: `.orchestrator-agent-widget { --accent: #0a7f6f; }` on your site, or `--accent` in a custom design, overrides the color set in the console. While a call runs, the element also carries `data-call` (see below).
 
 On deployments with both channels, the default widget opens in **Chat**. **Talk** opens the voice area, and selecting the microphone starts the call. Voice-only deployments open directly in the voice area.
 
@@ -93,18 +95,25 @@ The result includes the messages with the agent reply appended. Send recent hist
 
 ### Customize the embedded widget
 
-In **Agent Registry → Deploy**, open **Customize widget** on the deployment. Edit the starter HTML
-and CSS, use the desktop or mobile preview to try a sample conversation, then select **Publish design**.
-The same embed code loads the published design on the next page load. **Use default widget** restores
-the built-in template.
+In **Agent Registry → Deploy**, open **Customize widget** on the deployment. Under **Appearance**, set **Layout** to
+**Custom design**, edit the starter HTML and CSS, use the desktop or mobile preview to try a sample conversation, then
+select **Save widget**. The same embed code loads the design on the next page load. Setting **Layout** back to
+**Default widget** restores the built-in template.
 
 Keep the `launcher`, `panel`, `messages`, and `composer` slots and arrange them with HTML. The
 `messages` and `composer` slots belong inside the panel. Optional slots such as `input`, `send`,
 and `voice` let you place controls within the composer. The runtime supplies controls for slots omitted
 from the layout. Add `data-widget-label` to rename buttons or change the input prompt.
-Use layout elements, text, local CSS, and embedded raster images, such as a PNG data URL. The
-design runs in a sandboxed frame with scripts and external assets blocked. Orchestrator handles
-the conversation and access controls.
+For voice, add the optional `captions` slot inside the panel to show the live transcript (`.caller-caption` and
+`.agent-caption`). While a call runs, the design's root element (`.widget-root`) carries
+`data-call="connecting"`, `"listening"`, `"thinking"` or `"speaking"`, so CSS can switch to a voice screen, for
+example `[data-call] [data-widget="messages"] { display: none; }`. The voice button has
+`aria-pressed="true"` during the call.
+Use layout elements, text, CSS, and embedded raster images, such as a PNG data URL. The design is drawn as HTML in
+the page, and its CSS applies only inside the widget: every selector is scoped to it, `html`, `body` and `:root`
+mean the widget itself (so `:root { --accent: #0a7f6f; }` sets the design's color), and `@keyframes` names are made
+unique. Images and fonts must be `data:` URLs; `@import` and files from other sites are refused, and scripts are
+never run. Orchestrator handles the conversation and access controls.
 
 ## Enable live browser voice
 

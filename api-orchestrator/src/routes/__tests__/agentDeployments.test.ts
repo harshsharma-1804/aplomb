@@ -1215,6 +1215,14 @@ describe("Agent deployments", () => {
     design.html = design.html.replace('<header class="widget-header">', '<header class="widget-header"><span>Custom layout</span>');
     design.css += "\n.widget-header{border-radius:4px}";
     expect((await request(`${registry}/widget-preview`, { body: design, headers: admin })).json()).toEqual(design);
+    // Live captions: an optional container slot, inside the panel only.
+    const captioned = { ...design, html: design.html.replace('<div data-widget="messages"></div>',
+      '<div data-widget="messages"></div><div data-widget="captions"></div>') };
+    expect((await request(`${registry}/widget-preview`, { body: captioned, headers: admin })).json()).toEqual(captioned);
+    for (const html of [design.html + '<div data-widget="captions"></div>',
+      design.html.replace('<div data-widget="messages"></div>', '<div data-widget="messages"></div><img data-widget="captions">')]) {
+      expect((await request(`${registry}/widget-preview`, { body: { ...design, html }, headers: admin })).status).toBe(400);
+    }
     expect((await getConfig()).json().widget_design).toBeNull();
     expect((await request(`${endpoint}/widget-design`, {
       method: "PUT", body: { design }, headers: { "X-Test-Role": "viewer" },

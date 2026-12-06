@@ -26,7 +26,7 @@ export const starterWidgetDesign: WidgetDesign = {
   </section>
   <button data-widget="launcher"></button>
 </div>`,
-  css: `/* --accent follows the deployment's widget color. */
+  css: `/* --accent is the deployment's widget color. Set it here to use another, e.g. :root { --accent: #0a7f6f; } */
 .widget {
   display: grid;
   gap: 8px;
@@ -54,9 +54,9 @@ export const starterWidgetDesign: WidgetDesign = {
 };
 
 const required = ["launcher", "panel", "messages", "composer"];
-const panelSlots = new Set(["title", "close", "messages", "status", "access", "verification", "language", "composer"]);
+const panelSlots = new Set(["title", "close", "messages", "status", "captions", "access", "verification", "language", "composer"]);
 const composerSlots = new Set(["input", "send", "voice", "play-voice", "push-to-talk", "hold-to-talk", "reset"]);
-const containers = new Set(["panel", "composer"]);
+const containers = new Set(["panel", "composer", "captions"]);
 export const widgetTags = new Set([
   "article", "aside", "blockquote", "br", "button", "code", "dd", "div", "dl", "dt", "em", "figure", "figcaption",
   "footer", "form", "h1", "h2", "h3", "h4", "header", "hr", "img", "input", "label", "li", "main", "ol", "p",
@@ -64,6 +64,28 @@ export const widgetTags = new Set([
 ]);
 export const widgetAttributes = new Set(["class", "dir", "id", "lang", "role", "style", "title", "data-widget", "data-widget-label"]);
 const rasterImage = /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=]+$/i;
+
+// The design's HTML and CSS go into the customer's page, so they may only use files embedded as data: URLs, as the
+// widget never loads anything from other sites. Checked after comments and CSS escapes are taken out.
+export function checkWidgetCss(css: string, where = "Widget CSS") {
+  const text = css.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, " ")
+    .replace(/\\([\da-f]{1,6})[ \t\n\r\f]?/gi, (_, hex: string) => String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff) || 0xfffd))
+    .replace(/\\([^\n])/g, "$1").toLowerCase();
+  const refused = new Error(`${where} can only use data: URLs: the widget doesn't load files from other sites.`);
+  if (text.includes("@import")) throw refused;
+  for (const match of text.matchAll(/(?<![\w-])(url|src|image-set|-webkit-image-set|image)\(/g)) {
+    let depth = 0, end = match.index + match[0].length - 1;
+    for (; end < text.length; end++) {
+      if (text[end] === "(") depth++;
+      else if (text[end] === ")" && !--depth) break;
+    }
+    const inside = text.slice(match.index + match[0].length, end);
+    const targets = match[1] === "url"
+      ? [inside.trim().replace(/^['"]/, "")]
+      : [...inside.matchAll(/(['"])([^'"]*)\1/g)].map(string => string[2].trim());
+    if (targets.some(target => !target.startsWith("data:"))) throw refused;
+  }
+}
 
 function validateTree(fragment: DefaultTreeAdapterTypes.DocumentFragment) {
   const found = new Set<string>();
@@ -84,6 +106,7 @@ function validateTree(fragment: DefaultTreeAdapterTypes.DocumentFragment) {
       const image = tagName === "img" && (["alt", "width", "height"].includes(name) || (name === "src" && rasterImage.test(value)));
       if (namespace || (!common && !image)) throw new Error(`The ${name} attribute on <${tagName}> is unavailable in widget layouts.`);
       if (name === "data-widget-label" && value.length > 120) throw new Error("Keep widget labels to 120 characters.");
+      if (name === "style") checkWidgetCss(value, `The style attribute on <${tagName}>`);
     }
     if (slot !== undefined) {
       if (found.has(slot)) throw new Error(`Use the ${slot} slot once.`);
@@ -119,5 +142,6 @@ export function parseWidgetDesign(input: unknown): WidgetDesign {
   }
   const fragment = parseFragment(design.html);
   validateTree(fragment);
+  checkWidgetCss(design.css);
   return { html: serialize(fragment), css: design.css };
 }

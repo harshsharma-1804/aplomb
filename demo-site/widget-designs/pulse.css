@@ -1,0 +1,320 @@
+/* "Pulse" widget design for Aplomb: soft lavender panel, floating header, blue gradient accents.
+   Colors follow the deployment's widget color (--accent); #2B54E0 gives the blue look. To fix the color in the design
+   instead, set it here, e.g. .pw { --accent: #2B54E0; } */
+.pw {
+  --brand: var(--accent);
+  --brand-hi: color-mix(in srgb, var(--accent) 78%, white);
+  --brand-lo: color-mix(in srgb, var(--accent) 80%, black);
+  --brand-soft: color-mix(in srgb, var(--accent) 12%, white);
+  --ink: #0f1733;
+  --muted: #6b7491;
+  --card: #fff;
+  display: grid;
+  gap: 14px;
+  padding: 0;
+  color: var(--ink);
+  font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Panel */
+.pw-panel {
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-radius: 30px;
+  background:
+    radial-gradient(120% 60% at 50% 0%, color-mix(in srgb, var(--accent) 9%, #f4f6ff) 0%, transparent 70%),
+    linear-gradient(180deg, #f3f5fc, #f8f9fd);
+  box-shadow: 0 8px 18px rgba(28, 40, 90, .16), 0 1px 3px rgba(28, 40, 90, .08);
+  overflow: hidden;
+  animation: pw-in .25s cubic-bezier(.2, .8, .2, 1);
+}
+@keyframes pw-in { from { opacity: 0; transform: translateY(12px) scale(.98); } to { opacity: 1; transform: none; } }
+
+/* Floating header card */
+.pw-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 12px 4px;
+  padding: 10px 10px 10px 12px;
+  border: 0;
+  border-radius: 22px;
+  background: var(--card);
+  box-shadow: 0 6px 20px rgba(28, 40, 90, .08);
+}
+.pw-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: linear-gradient(140deg, var(--brand-hi), var(--brand-lo));
+  color: #fff;
+  box-shadow: 0 6px 14px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.pw-mark::before { content: "✦"; font-size: 17px; }
+.pw-id { display: grid; min-width: 0; flex: 1; }
+.pw-title { font-size: 15px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pw-sub { font-size: 12px; color: var(--muted); }
+.pw-close {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #f1f3f9;
+  color: #4a5370;
+  font-size: 0;
+}
+.pw-close::before { content: "✕"; font-size: 14px; }
+.pw-close:hover { background: #e7eaf4; }
+
+.pw-day { padding: 10px 0 0; font-size: 12px; color: #8a92ab; text-align: center; }
+
+/* Messages */
+.pw-messages {
+  height: 360px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 16px;
+  scroll-behavior: smooth;
+}
+.pw-messages p {
+  position: relative;
+  max-width: 80%;
+  margin: 0 0 0 36px;
+  padding: 12px 15px;
+  border: 0;
+  border-radius: 20px 20px 20px 6px;
+  background: var(--card);
+  box-shadow: 0 4px 14px rgba(28, 40, 90, .07);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  animation: pw-msg .2s ease-out;
+}
+/* The assistant's mark beside the last message of each of its turns. */
+.pw-messages p:not(.user):is(:last-child, :has(+ .user))::before {
+  content: "✦";
+  position: absolute;
+  left: -36px;
+  bottom: 0;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: linear-gradient(140deg, var(--brand-hi), var(--brand-lo));
+  color: #fff;
+  font-size: 12px;
+}
+.pw-messages .user {
+  align-self: flex-end;
+  margin-left: 0;
+  border-radius: 20px 20px 6px 20px;
+  background: linear-gradient(135deg, var(--brand-hi), var(--brand-lo));
+  color: #fff;
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+@keyframes pw-msg { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+
+/* Status ("Listening…" on calls), sign-in, verification, language */
+.pw-status { margin: 0; padding: 0 16px 6px; font-size: 13px; font-weight: 600; color: var(--brand); text-align: center; }
+.pw-status:empty { display: none; }
+.pw-box { margin: 0 14px 8px; padding: 14px; border-radius: 18px; background: var(--card); box-shadow: 0 4px 14px rgba(28, 40, 90, .07); display: grid; gap: 8px; }
+.pw-box:empty { display: none; }
+.pw-box input { width: 100%; padding: 10px 12px; border: 1px solid #e3e7f2; border-radius: 12px; background: #f7f8fc; }
+.pw-lang { display: flex; justify-content: center; align-items: center; gap: 8px; padding: 0 16px 8px; font-size: 13px; color: var(--muted); }
+.pw-lang:empty { display: none; }
+.pw-lang select { padding: 5px 10px; border: 1px solid #e3e7f2; border-radius: 999px; background: #fff; font: inherit; }
+
+/* Composer: one floating pill */
+.pw-composer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 4px 12px 14px; border: 0; }
+.pw-call { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
+.pw-call:not(:has(button:not([hidden]):not(:empty))) { display: none; }
+.pw-pill {
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--brand-hi), var(--brand-lo));
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+}
+.pw-pill:empty { display: none; }
+.pw-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 999px;
+  background: var(--card);
+  box-shadow: 0 8px 24px rgba(28, 40, 90, .10);
+}
+.pw-input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  outline: none;
+}
+.pw-input::placeholder { color: #9aa2b9; }
+.pw-input:focus, .pw-input:focus-visible { outline: none; box-shadow: none; }
+.pw-bar:focus-within { box-shadow: 0 0 0 3px var(--brand-soft), 0 8px 24px rgba(28, 40, 90, .10); }
+
+/* Round icon buttons (labels stay as accessible names) */
+.pw-new, .pw-voice, .pw-send {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  font-size: 0;
+  transition: transform .12s, background .15s;
+}
+.pw-new { background: #f1f3f9; color: #59627d; }
+.pw-new::before { content: "+"; font-size: 22px; font-weight: 300; line-height: 1; }
+.pw-voice { background: var(--brand-soft); color: var(--brand); }
+.pw-send { background: linear-gradient(135deg, var(--brand-hi), var(--brand-lo)); color: #fff; box-shadow: 0 6px 14px color-mix(in srgb, var(--accent) 35%, transparent); }
+.pw-send::before { content: "↑"; font-size: 18px; font-weight: 700; line-height: 1; }
+/* Waveform icon drawn with gradients (no images or fonts load inside the widget). */
+.pw-voice::before {
+  content: "";
+  width: 18px;
+  height: 16px;
+  background:
+    linear-gradient(currentColor 0 0) 0 50% / 3px 6px no-repeat,
+    linear-gradient(currentColor 0 0) 5px 50% / 3px 12px no-repeat,
+    linear-gradient(currentColor 0 0) 10px 50% / 3px 16px no-repeat,
+    linear-gradient(currentColor 0 0) 15px 50% / 3px 8px no-repeat;
+}
+.pw-new:hover, .pw-voice:hover, .pw-send:hover:not(:disabled) { transform: scale(1.06); }
+
+/* Launcher: an "ask anything" bar with a voice button */
+.pw-launcher {
+  justify-self: var(--launcher-alignment, end);
+  display: inline-flex;
+  align-items: center;
+  gap: 18px;
+  padding: 6px 6px 6px 20px;
+  border: 1px solid #e1e5f0;
+  border-radius: 999px;
+  background: #fff;
+  color: #8a92ab;
+  white-space: nowrap;
+  box-shadow: none;
+  transition: border-color .15s;
+}
+.pw-panel:not([hidden]) ~ .pw-launcher { display: none; }
+.pw-launcher::after {
+  content: "";
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background:
+    linear-gradient(#fff 0 0) 13px 50% / 3px 6px no-repeat,
+    linear-gradient(#fff 0 0) 18px 50% / 3px 12px no-repeat,
+    linear-gradient(#fff 0 0) 23px 50% / 3px 16px no-repeat,
+    linear-gradient(#fff 0 0) 28px 50% / 3px 8px no-repeat,
+    linear-gradient(135deg, var(--brand-hi), var(--brand-lo));
+}
+.pw-launcher:hover { border-color: var(--brand-hi); }
+
+/* ── Voice mode: the widget sets data-call on the root while a call runs ─────────────────────────── */
+.pw-mode, .pw-orb { display: none; }
+[data-call] .pw-day, [data-call] .pw-messages,
+[data-call] .pw-new, [data-call] .pw-input, [data-call] .pw-send { display: none; }
+
+[data-call] .pw-mode {
+  display: block;
+  justify-self: center;
+  align-self: center;
+  margin: 14px auto 0;
+  padding: 7px 16px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 4px 14px rgba(28, 40, 90, .08);
+  color: #6b7491;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .18em;
+  text-transform: uppercase;
+}
+[data-call] .pw-orb { display: grid; place-items: center; height: 250px; }
+.pw-orb-core {
+  position: relative;
+  width: 150px;
+  height: 150px;
+  border-radius: 50%;
+  background:
+    linear-gradient(#fff 0 0) calc(50% - 21px) 50% / 5px 18px no-repeat,
+    linear-gradient(#fff 0 0) calc(50% - 10px) 50% / 5px 30px no-repeat,
+    linear-gradient(#fff 0 0) 50% 50% / 5px 44px no-repeat,
+    linear-gradient(#fff 0 0) calc(50% + 10px) 50% / 5px 30px no-repeat,
+    linear-gradient(#fff 0 0) calc(50% + 21px) 50% / 5px 18px no-repeat,
+    radial-gradient(circle at 35% 30%, var(--brand-hi), var(--brand) 55%, var(--brand-lo));
+  box-shadow: 0 0 0 26px color-mix(in srgb, var(--accent) 6%, transparent),
+              0 0 0 58px color-mix(in srgb, var(--accent) 4%, transparent),
+              0 22px 44px color-mix(in srgb, var(--accent) 40%, transparent);
+  transition: transform .3s, filter .3s;
+}
+/* Connecting: dimmed, waiting. Listening: rings breathe. Thinking: slow pulse. Speaking: bars move. */
+[data-call="connecting"] .pw-orb-core { filter: saturate(.5) brightness(1.15); animation: pw-wait 1.4s ease-in-out infinite; }
+[data-call="listening"] .pw-orb-core { animation: pw-rings 1.8s ease-in-out infinite; }
+[data-call="thinking"] .pw-orb-core { animation: pw-wait 1s ease-in-out infinite; }
+[data-call="speaking"] .pw-orb-core { animation: pw-talk .6s ease-in-out infinite alternate; }
+@keyframes pw-wait { 50% { transform: scale(.94); opacity: .8; } }
+@keyframes pw-rings {
+  50% { box-shadow: 0 0 0 34px color-mix(in srgb, var(--accent) 9%, transparent),
+                    0 0 0 70px color-mix(in srgb, var(--accent) 5%, transparent),
+                    0 22px 44px color-mix(in srgb, var(--accent) 40%, transparent); }
+}
+@keyframes pw-talk {
+  to { background-size: 5px 30px, 5px 16px, 5px 50px, 5px 22px, 5px 34px, auto; transform: scale(1.03); }
+}
+
+[data-call] .pw-status { padding: 0 16px 4px; font-size: 14px; }
+[data-call] .pw-captions {
+  display: grid;
+  gap: 6px;
+  min-height: 92px;
+  padding: 4px 26px 16px;
+  text-align: center;
+  font-size: 21px;
+  line-height: 1.35;
+  letter-spacing: -.01em;
+}
+.pw-captions p { margin: 0; }
+.pw-captions .caller-caption { color: var(--ink); font-weight: 500; }
+.pw-captions .agent-caption { color: #9aa2b9; font-size: 17px; }
+
+/* The message bar becomes one round end-call button */
+[data-call] .pw-bar { justify-self: center; padding: 8px; }
+[data-call] .pw-voice {
+  width: 62px;
+  height: 62px;
+  background: linear-gradient(135deg, var(--brand-hi), var(--brand-lo));
+  color: #fff;
+  box-shadow: 0 10px 24px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+[data-call] .pw-voice::before { width: 18px; height: 18px; border-radius: 5px; background: #fff; }
+
+button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+
+@media (max-width: 340px) {
+  .pw-messages { height: 320px; }
+  .pw-messages p { max-width: 86%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pw-panel, .pw-messages p, .pw-orb-core { animation: none !important; }
+  .pw-new, .pw-voice, .pw-send { transition: none; }

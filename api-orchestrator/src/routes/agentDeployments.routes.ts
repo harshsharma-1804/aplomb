@@ -133,7 +133,7 @@ router.get("/widget.js", (_req, res) => {
 
 router.get("/widget-preview.html", (_req, res) => {
   res.type("html").set({
-    "Content-Security-Policy": "default-src 'none'; script-src 'self'; frame-src about: 'self'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
     "X-Frame-Options": "SAMEORIGIN",
   }).send(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Widget preview</title><style>body{margin:14px;color-scheme:light}</style></head>

@@ -11,12 +11,15 @@ export const agentWidget = String.raw`
   const base = preview ? null : new URL("./" + deployment + "/", script.src);
   const mount = script.dataset.container ? document.getElementById(script.dataset.container) : null;
   const inline = Boolean(mount && !preview);
+  // The widget is plain HTML in the page (no shadow root, no iframe), so the site's own CSS can restyle it:
+  // its styles are scoped under .orchestrator-agent-widget with zero specificity for that part.
   const host = document.createElement("div");
-  const shadow = host.attachShadow({ mode: "open" });
-  const attach = () => {
-    host.className = "orchestrator-agent-widget";
-    (mount || document.body).append(host);
-  };
+  host.className = "orchestrator-agent-widget";
+  const scope = "w" + Math.random().toString(36).slice(2, 10);
+  host.dataset.widgetScope = scope;
+  const anyWidget = ":where(.orchestrator-agent-widget)";
+  const thisWidget = ':where(.orchestrator-agent-widget[data-widget-scope="' + scope + '"])';
+  const attach = () => (mount || document.body).append(host);
   if (document.body) attach();
   else document.addEventListener("DOMContentLoaded", attach, { once: true });
 
@@ -33,31 +36,115 @@ export const agentWidget = String.raw`
     return item;
   };
 
-  const style = make("style", "", shadow);
-  style.textContent = [
-    ":host{all:initial;font:15px/1.45 system-ui,sans-serif;color:#172139;--accent:#254bb5}",
+  // Puts every selector of a stylesheet under the widget: "html", "body", ":root" and ":host" become the widget itself,
+  // anything else a descendant. Rules that can't be scoped are dropped, and animation names get the widget's suffix,
+  // so a design's CSS never reaches the rest of the page.
+  function splitSelectors(text) {
+    const parts = [];
+    let depth = 0, quote = "", start = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (quote) { if (c === "\\") i++; else if (c === quote) quote = ""; }
+      else if (c === '"' || c === "'") quote = c;
+      else if (c === "(" || c === "[") depth++;
+      else if (c === ")" || c === "]") depth--;
+      else if (c === "," && !depth) { parts.push(text.slice(start, i)); start = i + 1; }
+    }
+    parts.push(text.slice(start));
+    return parts.map(part => part.trim()).filter(Boolean);
+  }
+  function scopeSelector(selector, root) {
+    if (selector.startsWith(":host(")) {
+      let depth = 0, end = 5;
+      for (; end < selector.length; end++) {
+        if (selector[end] === "(") depth++;
+        else if (selector[end] === ")" && !--depth) break;
+      }
+      return root + selector.slice(6, end) + selector.slice(end + 1);
+    }
+    const rooted = /^(?::root|html|body|:host)(?![\w-])/.exec(selector);
+    return rooted ? root + selector.slice(rooted[0].length) : root + " " + selector;
+  }
+  function parseSheet(css) {
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(css);
+      return sheet;
+    } catch {
+      const inert = document.implementation.createHTMLDocument("");
+      const holder = inert.createElement("style");
+      holder.textContent = css;
+      inert.head.append(holder);
+      return holder.sheet;
+    }
+  }
+  function scopeCss(css, root) {
+    const sheet = parseSheet(css);
+    if (!sheet) return "";
+    const names = new Map();
+    for (const rule of sheet.cssRules) {
+      if (rule instanceof CSSKeyframesRule) {
+        if (!names.has(rule.name)) names.set(rule.name, rule.name + "-" + scope);
+        rule.name = names.get(rule.name);
+      }
+    }
+    const groups = ["CSSMediaRule", "CSSSupportsRule", "CSSContainerRule", "CSSLayerBlockRule", "CSSStartingStyleRule"]
+      .map(name => window[name]).filter(type => typeof type === "function");
+    const grouping = rule => groups.some(type => rule instanceof type);
+    // Only style rules (scoped), their @media/@supports/@container/@layer groups, @keyframes and @font-face are kept.
+    const visit = (owner, top) => {
+      for (let i = owner.cssRules.length - 1; i >= 0; i--) {
+        const rule = owner.cssRules[i];
+        if (rule instanceof CSSStyleRule) {
+          if (top) {
+            rule.selectorText = splitSelectors(rule.selectorText).map(part => scopeSelector(part, root)).join(", ");
+            if (!splitSelectors(rule.selectorText).every(part => part.startsWith(root))) { owner.deleteRule(i); continue; }
+          }
+          const animation = rule.style.animationName;
+          if (animation) rule.style.animationName = animation.split(",").map(name => names.get(name.trim()) || name.trim()).join(", ");
+          if (rule.cssRules) visit(rule, false);
+        } else if (grouping(rule)) {
+          visit(rule, top);
+        } else if (top && !(rule instanceof CSSKeyframesRule || rule instanceof CSSFontFaceRule)) {
+          owner.deleteRule(i);
+        }
+      }
+    };
+    visit(sheet, true);
+    return [...sheet.cssRules].map(rule => rule.cssText).join("\n");
+  }
+  const sheet = text => {
+    const item = make("style", "", host);
+    item.textContent = text;
+    return item;
+  };
+  sheet(".orchestrator-agent-widget{all:initial;display:block;font:15px/1.45 system-ui,sans-serif;color:#172139;text-align:start}");
+  sheet(scopeCss([
+    ":host{--accent:#254bb5}",
     "*{box-sizing:border-box}[hidden]{display:none!important}",
     ".shell{position:fixed;z-index:2147483000;bottom:20px;right:20px;width:min(370px,calc(100vw - 40px));display:grid;justify-items:end;gap:8px}",
-    ".left{left:20px;right:auto;justify-items:start}.inline{position:static;width:100%}",
-    ".design-frame{display:block;width:100%;height:0;border:0;max-width:100%;color-scheme:light}",
+    ".shell:not(.inline){pointer-events:none}.shell:not(.inline) :is(.panel,.launcher){pointer-events:auto}",
+    // A floating design's panel stays on screen; the design's own CSS can change this.
+    ":where(.shell:not(.inline)) :where(.widget-root) .panel{max-height:calc(100dvh - 40px)}",
+    ".left{left:20px;right:auto;justify-items:start}.inline{position:static;width:100%}.widget-root{display:flow-root}",
     "button,a,input{font:inherit}button{cursor:pointer;border:1px solid #c6cede;border-radius:8px;padding:7px 10px;background:#fff;color:inherit}button:disabled{cursor:wait;opacity:.6}",
     ".launcher,.send{background:var(--accent);color:#fff;border-color:transparent}.launcher{padding:11px 17px;box-shadow:0 4px 16px #1113}",
     ".panel{width:100%;background:#fff;border:1px solid #d5dcea;border-radius:12px;box-shadow:0 8px 30px #1113;overflow:hidden}",
     "header{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid #d5dcea;gap:8px}",
-    ".messages{height:min(320px,40dvh);overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px}",
+    ".messages{height:min(320px,40dvh);overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px}:where(.custom-layout) .messages{height:220px}",
     ".messages p{max-width:90%;margin:0;padding:8px 10px;background:#edf1f8;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}",
     ".messages .user{align-self:end;background:#e4ebff}.controls{display:flex;gap:6px;padding:9px 12px;flex-wrap:wrap;align-items:center}",
     "form input{min-width:100px;flex:1;border:1px solid #aab5ca;border-radius:8px;padding:9px;color:inherit;background:#fff}",
     ".status{margin:0;padding:0 12px;color:#46546d}.status:empty{display:none}.link{color:#2249a6}",
-  ].join("");
-
-  const defaultStyle = make("style", "", shadow);
-  defaultStyle.textContent = ${JSON.stringify(defaultWidgetStyles)};
-  const shell = make("div", "", shadow, mount ? "shell inline" : "shell");
+  ].join(""), anyWidget));
+  sheet(scopeCss(${JSON.stringify(defaultWidgetStyles)}, anyWidget));
+  // The deployment's color and position, also with zero specificity: a design's CSS or the site's wins over them.
+  const settingsStyle = sheet("");
+  const designStyle = sheet("");
+  const shell = make("div", "", host, mount ? "shell inline" : "shell");
   const panel = make("section", "", shell, "panel standard");
   panel.hidden = !mount;
   panel.setAttribute("aria-label", "AI assistant");
-  panel.setAttribute("part", "panel");
   const fallbackHeader = make("header");
   const header = make("header", "", panel, "widget-header");
   const identity = make("div", "", header, "identity");
@@ -113,7 +200,6 @@ export const agentWidget = String.raw`
   chatArea.hidden = true;
   const messages = make("div", "", chatArea, "messages");
   messages.setAttribute("role", "log");
-  messages.setAttribute("part", "messages");
   messages.setAttribute("aria-label", "Conversation");
   const chatFooter = make("div", "", chatArea, "chat-footer");
   const form = make("form", "", chatFooter, "controls composer");
@@ -153,42 +239,32 @@ export const agentWidget = String.raw`
   const callHint = make("p", "Uses your microphone. Headphones work best.", talkArea, "call-hint");
   make("footer", "Powered by Orchestrator", panel, "widget-footer");
   for (const [tab, area, mode] of [[chatTab, chatArea, "chat"], [talkTab, talkArea, "talk"]]) {
-    tab.id = mode + "-tab";
+    tab.id = scope + "-" + mode + "-tab";
     tab.setAttribute("role", "tab");
-    tab.setAttribute("aria-controls", mode + "-area");
-    area.id = mode + "-area";
+    tab.setAttribute("aria-controls", scope + "-" + mode + "-area");
+    area.id = scope + "-" + mode + "-area";
     area.setAttribute("role", "tabpanel");
     area.setAttribute("aria-labelledby", tab.id);
   }
   const launcher = button("Chat with us", shell);
   launcher.className = "launcher standard-launcher";
-  launcher.setAttribute("part", "launcher");
   launcher.hidden = inline;
   launcher.setAttribute("aria-expanded", String(!panel.hidden));
 
   const designNodes = {
-    panel, composer: form, launcher, title, close, messages, status, access, verification, language: languageRow,
+    panel, composer: form, launcher, title, close, messages, status, captions, access, verification, language: languageRow,
     input, send, voice, "play-voice": playVoice, "push-to-talk": toggleTalk, "hold-to-talk": holdTalk, reset,
   };
   const allowedTags = new Set(${JSON.stringify([...widgetTags])});
   const allowedAttrs = new Set(${JSON.stringify([...widgetAttributes])});
-  let frame, frameRoot, frameStyle, pendingDesign, sizeWatcher;
+  // A custom design's HTML goes in this root, inside the widget, in the page itself.
+  const designRoot = make("div", "", null, "widget-root");
   let customLayout = false;
   const fallbackLauncher = () => settings?.widget_launcher_text || (settings?.voice && !settings?.chat ? "Talk to us" : "Chat with us");
   const label = (node, fallback) => node.dataset.widgetLabel || fallback;
 
-  function fitDesign() {
-    if (!frameRoot) return;
-    const collapsed = !inline && !preview && panel.hidden;
-    const width = collapsed ? Math.ceil(launcher.getBoundingClientRect().width) : 0;
-    const nextWidth = width ? width + "px" : "100%";
-    const nextHeight = Math.min(Math.ceil(frameRoot.getBoundingClientRect().height), Math.max(80, window.innerHeight - 24)) + "px";
-    if (frame.style.width !== nextWidth) frame.style.width = nextWidth;
-    if (frame.style.height !== nextHeight) frame.style.height = nextHeight;
-  }
-
   function renderDesign(design) {
-    const template = frameRoot.ownerDocument.createElement("template");
+    const template = document.createElement("template");
     template.innerHTML = design.html;
     for (const element of template.content.querySelectorAll("*")) {
       if (element.namespaceURI !== "http://www.w3.org/1999/xhtml" || !allowedTags.has(element.localName)) return;
@@ -247,41 +323,12 @@ export const agentWidget = String.raw`
     launcher.textContent = label(launcher, fallbackLauncher());
     close.hidden = inline;
     updateVoiceButton();
-    frameRoot.style.setProperty("--accent", settings.color || "#254bb5");
-    frameRoot.style.setProperty("--launcher-alignment", settings.placement === "left" ? "start" : "end");
-    frameStyle.textContent = design.css;
-    frameRoot.replaceChildren(template.content);
-    frame.hidden = false;
+    designStyle.textContent = scopeCss(design.css, thisWidget);
+    designRoot.replaceChildren(template.content);
+    if (designRoot.parentNode !== shell) shell.replaceChildren(designRoot);
     updateLanguages();
     draw();
     updateControls();
-    if (sizeWatcher) sizeWatcher.disconnect();
-    sizeWatcher = new ResizeObserver(fitDesign);
-    sizeWatcher.observe(frameRoot);
-    fitDesign();
-  }
-
-  function applyDesign(design) {
-    pendingDesign = design;
-    if (frameRoot) { renderDesign(pendingDesign); return; }
-    if (frame) return;
-    frame = make("iframe", "", null, "design-frame");
-    frame.hidden = true;
-    frame.title = preview ? "Custom widget design" : "AI assistant";
-    frame.setAttribute("sandbox", "allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox");
-    frame.addEventListener("load", () => {
-      const doc = frame.contentDocument;
-      if (!doc?.body || doc.URL !== "about:srcdoc") return;
-      const basics = make("style", "", doc.head);
-      basics.textContent = style.textContent + "html,body{margin:0;font:15px/1.45 system-ui,sans-serif;color:#172139}#widget-root{display:flow-root}.messages{height:220px}";
-      frameStyle = make("style", "", doc.head);
-      frameRoot = make("div", "", doc.body);
-      frameRoot.id = "widget-root";
-      renderDesign(pendingDesign);
-    }, { once: true });
-    frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; img-src data:; font-src data:; form-action &#39;none&#39;; base-uri &#39;none&#39;"></head><body></body></html>';
-    shell.append(frame);
-    window.addEventListener("resize", fitDesign);
   }
 
   let settings;
@@ -304,10 +351,19 @@ export const agentWidget = String.raw`
   let lastReplyResource = null;
 
   const show = text => { status.textContent = text || ""; };
+  // Custom designs style voice mode from their root (.widget-root): data-call="connecting|listening|thinking|speaking" while a call runs.
+  // The widget element carries it too, for the site's own CSS.
+  const markCall = stage => {
+    for (const node of [host, designRoot]) {
+      if (liveCall && stage) node.dataset.call = stage;
+      else if (!liveCall) delete node.dataset.call;
+    }
+  };
   const supportsVoice = () => typeof RTCPeerConnection !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia);
   function updateVoiceButton() {
     if (customLayout) {
       voice.textContent = liveCall ? "End voice" : label(voice, "Start voice");
+      voice.setAttribute("aria-pressed", String(Boolean(liveCall)));
     } else {
       voice.dataset.live = String(Boolean(liveCall));
       voice.setAttribute("aria-label", liveCall ? "End call" : "Start call");
@@ -472,15 +528,16 @@ export const agentWidget = String.raw`
     const theme = settings.widget_theme || "dark";
     host.dataset.widgetTheme = theme;
     panel.dataset.theme = theme;
+    let colors = "";
     if (/^#[\da-f]{6}$/i.test(settings.color)) {
       const luminance = [1, 3, 5].map(offset => {
         const channel = parseInt(settings.color.slice(offset, offset + 2), 16) / 255;
         return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
       });
       const light = .2126 * luminance[0] + .7152 * luminance[1] + .0722 * luminance[2] > .179;
-      host.style.setProperty("--accent", settings.color);
-      host.style.setProperty("--on-accent", light ? "#000" : "#fff");
+      colors = "--accent:" + settings.color + ";--on-accent:" + (light ? "#000" : "#fff") + ";";
     }
+    settingsStyle.textContent = thisWidget + "{" + colors + "--launcher-alignment:" + (settings.placement === "left" ? "start" : "end") + "}";
     shell.classList.toggle("left", !mount && settings.placement === "left");
   }
 
@@ -501,7 +558,7 @@ export const agentWidget = String.raw`
       show(!settings.chat && !settings.voice ? "This assistant is unavailable right now."
         : settings.intake && settings.intake_ready === false ? "Record verification is currently unavailable."
         : settings.access === "session" && !authenticated ? "Sign in to start a conversation." : "");
-      if (settings.widget_design) applyDesign(settings.widget_design);
+      if (settings.widget_design) renderDesign(settings.widget_design);
     } catch (error) { show(error.message); }
     finally { loadingConfig = false; updateControls(); }
   };
@@ -509,13 +566,12 @@ export const agentWidget = String.raw`
     panel.hidden = !panel.hidden;
     if (panel.hidden) stopVoice();
     launcher.setAttribute("aria-expanded", String(!panel.hidden));
-    fitDesign();
     if (!panel.hidden) {
       if (!settings) void initialize();
       else if ((customLayout || mode === "chat") && !input.disabled && !input.hidden) input.focus();
     }
   };
-  close.onclick = () => { stopVoice(); panel.hidden = true; launcher.setAttribute("aria-expanded", "false"); fitDesign(); launcher.focus(); };
+  close.onclick = () => { stopVoice(); panel.hidden = true; launcher.setAttribute("aria-expanded", "false"); launcher.focus(); };
   reset.onclick = () => { verificationToken = ""; lastReplyResource = null; resetHistory(); show(""); updateControls(); };
   verify.onclick = () => { stopVoice(); verification.hidden = !verification.hidden; if (!verification.hidden) reference.focus(); };
   connect.onclick = () => {
@@ -648,6 +704,7 @@ export const agentWidget = String.raw`
     call.stream?.getTracks().forEach(track => track.stop());
     call.speaker?.pause();
     if (call.speaker) call.speaker.srcObject = null;
+    markCall();
     if (call.id) void request("voice/" + call.id, undefined, "DELETE").catch(() => {});
     playVoice.hidden = true;
     if (message) showVoice(message);
@@ -680,14 +737,15 @@ export const agentWidget = String.raw`
       try { data = JSON.parse(message.data); } catch { return; }
       if (data?.type !== "orchestrator-voice") return;
       switch (data.event) {
-        case "starting": showVoice(title.textContent + " is getting ready…"); break;
-        case "listening": showVoice(pushToTalk ? "Hold to talk when you’re ready." : "Go ahead, I’m listening."); break;
-        case "thinking": showVoice(title.textContent + " is thinking…"); break;
-        case "speaking": showVoice(title.textContent + " is speaking"); break;
+        case "starting": markCall("connecting"); showVoice(title.textContent + " is getting ready…"); break;
+        case "listening": markCall("listening"); showVoice(pushToTalk ? "Hold to talk when you’re ready." : "Go ahead, I’m listening."); break;
+        case "thinking": markCall("thinking"); showVoice(title.textContent + " is thinking…"); break;
+        case "speaking": markCall("speaking"); showVoice(title.textContent + " is speaking"); break;
         case "ended": stopVoice("Call ended."); break;
         case "caller_caption":
         case "agent_caption": {
-          if (customLayout || typeof data.text !== "string") return;
+          // Custom designs show captions only when they place the captions slot.
+          if (typeof data.text !== "string" || (customLayout && !captions.isConnected)) return;
           if (data.event === "caller_caption") {
             callerCaption.textContent = data.text.slice(0, 4000);
             agentCaption.textContent = "";
@@ -707,6 +765,7 @@ export const agentWidget = String.raw`
     if (voice.disabled) return;
     const call = {};
     liveCall = call;
+    markCall("connecting");
     pushToTalk = settings.push_to_talk === "required";
     showVoice("Waiting for microphone access…");
     updateControls();
@@ -787,7 +846,7 @@ export const agentWidget = String.raw`
       show("");
       updateControls();
       draw();
-      if (design) applyDesign(design);
+      if (design) renderDesign(design);
       else close.hidden = launcher.hidden = true;
     });
     window.parent.postMessage({ type: "orchestrator-widget-preview-ready" }, origin);

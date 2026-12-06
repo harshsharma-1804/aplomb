@@ -3,7 +3,6 @@ import { ChevronDown, CircleAlert, MessageSquare, Mic } from "lucide-react";
 import type { AgentDeployment, AgentSettings, AgentTool } from "../../../api/agents";
 import type { App } from "../../../api/types";
 import { Btn, Field, Modal, Tabs, Toggle } from "../../../components";
-import { WidgetPreview } from "./WidgetPreview";
 import "./deployment-editor.css";
 
 export interface GatewaySettings {
@@ -12,7 +11,8 @@ export interface GatewaySettings {
   publish_voice: boolean;
   voice_runtime_ready: boolean;
 }
-const tabs = [{ key: "general", label: "General" }, { key: "access", label: "Access" }, { key: "appearance", label: "Appearance" }];
+// The widget's look (texts, color, position, layout) is edited in Customize widget.
+const tabs = [{ key: "general", label: "General" }, { key: "access", label: "Access" }];
 
 interface Props {
   initial: AgentDeployment;
@@ -31,7 +31,6 @@ export function DeploymentEditor({ initial, settings, gateway, apps, verificatio
   const [origins, setOrigins] = useState(initial.origins.join("\n"));
   const [showAccount, setShowAccount] = useState(Boolean(initial.auth_app_id));
   const [showVerification, setShowVerification] = useState(Boolean(initial.verifier_endpoint_id));
-  const [showPreview, setShowPreview] = useState(false);
   const [focusField, setFocusField] = useState<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -156,53 +155,6 @@ export function DeploymentEditor({ initial, settings, gateway, apps, verificatio
               </select>
             </Field>}
           </div>
-        </details>
-      </section>
-
-      <section role="tabpanel" aria-label="Appearance settings" className="deployment-editor__section" data-section="appearance" hidden={tab !== "appearance"}>
-        <div className="deployment-editor__pair">
-          <Field label="Widget title">
-            <input className="ui-input" maxLength={60} placeholder={draft.name || "Assistant"} value={draft.widget_title ?? ""}
-              onChange={event => update({ widget_title: event.target.value })} />
-          </Field>
-          <Field label="Subtitle">
-            <input className="ui-input" maxLength={90} placeholder="AI assistant · Business name" value={draft.widget_subtitle ?? "AI assistant"}
-              onChange={event => update({ widget_subtitle: event.target.value })} />
-          </Field>
-        </div>
-        <div className="deployment-editor__pair">
-          <Field label="Launcher text">
-            <input className="ui-input" maxLength={40} placeholder={draft.chat ? "Chat with us" : "Talk to us"}
-              value={draft.widget_launcher_text ?? ""} onChange={event => update({ widget_launcher_text: event.target.value })} />
-          </Field>
-          <Field label="Widget theme">
-            <select className="ui-select" value={draft.widget_theme ?? "dark"}
-              onChange={event => update({ widget_theme: event.target.value as AgentDeployment["widget_theme"] })}>
-              <option value="dark">Dark</option><option value="light">Light</option><option value="auto">Follow visitor’s system</option>
-            </select>
-          </Field>
-        </div>
-        <Field label="Fallback greeting" hint="Used when Behaviour has no greeting for the selected language.">
-          <textarea rows={3} className="ui-textarea deployment-editor__greeting" maxLength={280} value={draft.welcome}
-            onChange={event => update({ welcome: event.target.value })} />
-        </Field>
-        <div className="deployment-editor__pair">
-          <label className="ui-field">
-            <span className="ui-label">Widget color</span>
-            <span className="deployment-editor__color"><input type="color" aria-label="Widget color" value={draft.color}
-              onChange={event => update({ color: event.target.value })} /><code>{draft.color.toUpperCase()}</code></span>
-          </label>
-          <Field label="Widget position">
-            <select className="ui-select" value={draft.placement} onChange={event => update({ placement: event.target.value as AgentDeployment["placement"] })}>
-              <option value="right">Right</option><option value="left">Left</option>
-            </select>
-          </Field>
-        </div>
-        <details className="deployment-editor__disclosure" open={showPreview} onToggle={event => setShowPreview(event.currentTarget.open)}>
-          <summary>Preview default widget <ChevronDown size={15} aria-hidden="true" /></summary>
-          {showPreview && <div className="deployment-editor__disclosure-body">
-            <WidgetPreview deployment={draft} design={null} />
-          </div>}
         </details>
       </section>
     </form>

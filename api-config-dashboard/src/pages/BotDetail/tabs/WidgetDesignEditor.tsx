@@ -1,24 +1,34 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Code2, Monitor, Smartphone } from "lucide-react";
 import { AGENT_ADMIN, type AgentDeployment, type WidgetDesign } from "../../../api/agents";
 import { api } from "../../../api/client";
-import { Btn, ErrorBanner, Modal, Spinner, Tabs } from "../../../components";
+import { Btn, ErrorBanner, Field, Modal, Spinner, Tabs } from "../../../components";
 import { WidgetPreview } from "./WidgetPreview";
+import "./deployment-editor.css";
 
-type Source = "html" | "css";
-const sourceTabs = [{ key: "html", label: "HTML" }, { key: "css", label: "CSS" }];
+type Source = "appearance" | "html" | "css";
+type Appearance = Pick<AgentDeployment, "widget_title" | "widget_subtitle" | "widget_launcher_text" | "widget_theme" | "welcome" | "color" | "placement">;
 
+const appearanceOf = ({ widget_title, widget_subtitle, widget_launcher_text, widget_theme, welcome, color, placement }: AgentDeployment): Appearance =>
+  ({ widget_title, widget_subtitle, widget_launcher_text, widget_theme, welcome, color, placement });
+const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+// Everything about how the website widget looks: its texts, color and position, and either the default layout or a
+// custom HTML and CSS design. Saving updates the deployment's existing embed.
 export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
   deployment: AgentDeployment; path: string; onClose: () => void; onPublished: (deployment: AgentDeployment) => void;
 }) {
   const [starter, setStarter] = useState<WidgetDesign>();
+  const [appearance, setAppearance] = useState(() => appearanceOf(deployment));
+  const [custom, setCustom] = useState(Boolean(deployment.widget_design));
   const [draft, setDraft] = useState(deployment.widget_design ?? undefined);
   const [validated, setValidated] = useState<{ source: WidgetDesign; design: WidgetDesign }>();
-  const [source, setSource] = useState<Source>("html");
+  const [source, setSource] = useState<Source>("appearance");
   const [mobile, setMobile] = useState(false);
   const [busy, setBusy] = useState(false);
   const [validationError, setValidationError] = useState("");
   const [error, setError] = useState("");
+  const update = (patch: Partial<Appearance>) => setAppearance(value => ({ ...value, ...patch }));
 
   useEffect(() => {
     let current = true;
@@ -31,7 +41,7 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
   }, []);
 
   useEffect(() => {
-    if (!draft) return;
+    if (!draft || !custom) return;
     const abort = new AbortController();
     setValidationError("");
     const timer = window.setTimeout(async () => {
@@ -43,19 +53,33 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
       }
     }, 250);
     return () => { window.clearTimeout(timer); abort.abort(); };
-  }, [draft]);
+  }, [draft, custom]);
 
-  async function publish(design: WidgetDesign | null) {
+  const design = custom ? validated?.design : null;
+  const preview = useMemo(() => ({ ...deployment, ...appearance }), [deployment, appearance]);
+  const designReady = !custom || Boolean(validated && validated.source === draft);
+
+  async function save() {
+    if (!designReady) return;
     setBusy(true);
     setError("");
     try {
-      onPublished(await api.put<AgentDeployment>(`${path}/${deployment.id}/widget-design`, { design }));
+      let row = deployment;
+      if (!same(appearanceOf(deployment), appearance)) {
+        row = await api.put<AgentDeployment>(`${path}/${deployment.id}`, { ...deployment, ...appearance }, { quiet: true });
+      }
+      const next = custom && validated ? validated.design : null;
+      if (!same(deployment.widget_design, next)) {
+        row = await api.put<AgentDeployment>(`${path}/${deployment.id}/widget-design`, { design: next });
+      }
+      onPublished(row);
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
     } finally { setBusy(false); }
   }
 
-  return <Modal title="Customize widget" description="Edit the layout and styles, then publish to update this deployment’s existing embed."
+  const sourceTabs = [{ key: "appearance", label: "Appearance" }, ...(custom ? [{ key: "html", label: "HTML" }, { key: "css", label: "CSS" }] : [])];
+  return <Modal title="Customize widget" description="How this deployment’s website widget looks. Saving updates its existing embed."
     width={1080} onClose={() => { if (!busy) onClose(); }}>
     <div className="ui-stack">
       {error && <ErrorBanner message={error} />}
@@ -63,14 +87,66 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
       <div className="widget-editor-grid">
         <section className="widget-editor-pane">
           <Tabs tabs={sourceTabs} active={source} onChange={tab => setSource(tab as Source)} />
-          {draft && <textarea className="widget-editor-code" aria-label={source === "html" ? "Widget HTML" : "Widget CSS"}
-            spellCheck={false} autoCapitalize="off" autoCorrect="off" wrap="off"
-            disabled={busy} value={draft[source]} maxLength={source === "html" ? 65_536 : 32_768}
-            onChange={event => setDraft({ ...draft, [source]: event.target.value })} />}
-          <p className="ui-hint">{source === "html"
-            ? "Place the data-widget slots in your layout. Add data-widget-label to change a button label or input prompt."
-            : "Style the widget with any CSS layout. Use var(--accent) for the deployment’s widget color."}</p>
-          {validationError && <ErrorBanner message={validationError} />}
+          {source === "appearance" && <div className="deployment-editor">
+            <Field label="Layout">
+              <select className="ui-select" value={custom ? "custom" : "default"} disabled={busy}
+                onChange={event => { setCustom(event.target.value === "custom"); setValidationError(""); }}>
+                <option value="default">Default widget</option>
+                <option value="custom">Custom design (HTML and CSS)</option>
+              </select>
+            </Field>
+            <div className="deployment-editor__pair">
+              <Field label="Widget title">
+                <input className="ui-input" maxLength={60} placeholder={deployment.name || "Assistant"} value={appearance.widget_title ?? ""}
+                  onChange={event => update({ widget_title: event.target.value })} />
+              </Field>
+              <Field label="Subtitle">
+                <input className="ui-input" maxLength={90} placeholder="AI assistant · Business name" value={appearance.widget_subtitle ?? "AI assistant"}
+                  onChange={event => update({ widget_subtitle: event.target.value })} />
+              </Field>
+            </div>
+            <div className="deployment-editor__pair">
+              <Field label="Launcher text">
+                <input className="ui-input" maxLength={40} placeholder={deployment.chat ? "Chat with us" : "Talk to us"}
+                  value={appearance.widget_launcher_text ?? ""} onChange={event => update({ widget_launcher_text: event.target.value })} />
+              </Field>
+              <Field label="Widget position">
+                <select className="ui-select" value={appearance.placement} onChange={event => update({ placement: event.target.value as Appearance["placement"] })}>
+                  <option value="right">Right</option><option value="left">Left</option>
+                </select>
+              </Field>
+            </div>
+            <div className="deployment-editor__pair">
+              <label className="ui-field">
+                <span className="ui-label">Widget color</span>
+                <span className="deployment-editor__color"><input type="color" aria-label="Widget color" value={appearance.color}
+                  onChange={event => update({ color: event.target.value })} /><code>{appearance.color.toUpperCase()}</code></span>
+              </label>
+              {!custom && <Field label="Widget theme">
+                <select className="ui-select" value={appearance.widget_theme ?? "dark"}
+                  onChange={event => update({ widget_theme: event.target.value as Appearance["widget_theme"] })}>
+                  <option value="dark">Dark</option><option value="light">Light</option><option value="auto">Follow visitor’s system</option>
+                </select>
+              </Field>}
+            </div>
+            <p className="ui-hint">{custom
+              ? "The color is var(--accent) in your CSS. Set --accent in the design, or in your website’s CSS, to use another color."
+              : "Your website’s CSS can restyle the widget too, e.g. .orchestrator-agent-widget { --accent: #0a7f6f; }"}</p>
+            <Field label="Fallback greeting" hint="Used when Behaviour has no greeting for the selected language.">
+              <textarea rows={3} className="ui-textarea deployment-editor__greeting" maxLength={280} value={appearance.welcome}
+                onChange={event => update({ welcome: event.target.value })} />
+            </Field>
+          </div>}
+          {source !== "appearance" && draft && <>
+            <textarea className="widget-editor-code" aria-label={source === "html" ? "Widget HTML" : "Widget CSS"}
+              spellCheck={false} autoCapitalize="off" autoCorrect="off" wrap="off"
+              disabled={busy} value={draft[source]} maxLength={source === "html" ? 65_536 : 32_768}
+              onChange={event => setDraft({ ...draft, [source]: event.target.value })} />
+            <p className="ui-hint">{source === "html"
+              ? "Place the data-widget slots in your layout. Add data-widget-label to change a button label or input prompt."
+              : "Style the widget with any CSS layout. var(--accent) is the widget color; set --accent here to use another. Images and fonts must be data: URLs."}</p>
+          </>}
+          {custom && validationError && <ErrorBanner message={validationError} />}
         </section>
         <section className="widget-editor-pane">
           <div className="widget-preview-head">
@@ -81,21 +157,18 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
             </div>
           </div>
           <div className="widget-preview-stage">
-            <WidgetPreview deployment={deployment} design={validated?.design} mobile={mobile} />
+            <WidgetPreview key={custom ? "custom" : "default"} deployment={preview} design={design} mobile={mobile} />
           </div>
-          <p className="ui-hint">Try the layout with sample messages before publishing.</p>
+          <p className="ui-hint">Try the layout with sample messages before saving.</p>
         </section>
       </div>
       <div className="widget-editor-footer">
         <div className="ui-row">
-          <Btn variant="ghost" disabled={!starter || busy} onClick={() => setDraft(starter)}><Code2 />Insert starter template</Btn>
-          {deployment.widget_design && <Btn variant="ghost" disabled={busy} onClick={() => void publish(null)}>Use default widget</Btn>}
+          {custom && <Btn variant="ghost" disabled={!starter || busy} onClick={() => { setDraft(starter); setSource("html"); }}><Code2 />Insert starter template</Btn>}
         </div>
         <div className="ui-row">
           <Btn variant="secondary" disabled={busy} onClick={onClose}>Cancel</Btn>
-          <Btn disabled={busy || !validated || validated.source !== draft} onClick={() => { if (validated) void publish(validated.design); }}>
-            {busy ? "Publishing…" : "Publish design"}
-          </Btn>
+          <Btn disabled={busy || !designReady} onClick={() => void save()}>{busy ? "Saving…" : "Save widget"}</Btn>
         </div>
       </div>
     </div>

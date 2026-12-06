@@ -145,6 +145,8 @@ export interface ChatAgentOptions {
   trace?: ActivityTrace;
   knowledge?: { title: string; text: string }[];
   accessInstruction?: string;
+  /** Aborted when a newer turn replaces this one (a voice caller spoke again): stop instead of answering. */
+  signal?: AbortSignal;
 }
 
 export async function runChatAgent(
@@ -232,7 +234,7 @@ export async function runChatAgent(
   while (iterations < maxIter) {
     iterations++;
 
-    const response = await chatCompletion(provider, llmMessages, tools, limits.timeout_ms, { trace: bot.trace, purpose: "response" });
+    const response = await chatCompletion(provider, llmMessages, tools, limits.timeout_ms, { trace: bot.trace, purpose: "response", signal: bot.signal });
 
     if (response.tool_calls.length === 0) {
       finalContent = response.content;
@@ -251,6 +253,7 @@ export async function runChatAgent(
     });
 
     for (const tc of response.tool_calls) {
+      bot.signal?.throwIfAborted();  // replaced: start no more tools for an answer nobody will hear
       toolCallsMade++;
       const end = bot.trace?.start("tool", tc.name);
       let exec;
@@ -273,7 +276,7 @@ export async function runChatAgent(
     const response = await chatCompletion(provider, [
       ...llmMessages,
       { role: "user", content: "(system: tool budget exhausted — summarise what you have so far and answer the user now, do not request more tools)" },
-    ], undefined, limits.timeout_ms, { trace: bot.trace, purpose: "tool_budget_fallback" });
+    ], undefined, limits.timeout_ms, { trace: bot.trace, purpose: "tool_budget_fallback", signal: bot.signal });
     finalContent = response.content;
     warning = "Tool call budget exhausted — response may be incomplete";
     if (limits.fallback_message) finalContent = limits.fallback_message;

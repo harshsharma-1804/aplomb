@@ -18,6 +18,8 @@ export type VoiceTuning = {
   sensitivity: "low" | "normal" | "high";
   interruptionMinWords: number;
   pushToTalk: "off" | "optional" | "required";
+  /** How long the caller may pause before their turn ends; unset uses the call runtime's default (1.2 s). */
+  pauseMs?: number;
   vad: { minVolume?: number; confidence?: number; startSecs?: number };
 };
 export type CallFlow = {
@@ -178,6 +180,7 @@ export function parseVoice(input: unknown, providerKind: (id: string) => string 
       sensitivity: oneOf(listening.sensitivity, ["low", "normal", "high"]),
       interruptionMinWords: number(listening.interruptionMinWords, 1, 10, true),
       pushToTalk: oneOf(listening.pushToTalk, ["off", "optional", "required"]),
+      ...(listening.pauseMs === undefined ? {} : { pauseMs: number(listening.pauseMs, 300, 5000, true) }),
       vad: {
         ...(vad.minVolume === undefined ? {} : { minVolume: number(vad.minVolume, 0.3, 0.95) }),
         ...(vad.confidence === undefined ? {} : { confidence: number(vad.confidence, 0.3, 0.99) }),

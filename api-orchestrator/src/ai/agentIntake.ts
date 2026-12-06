@@ -86,6 +86,8 @@ export type IntakeValue = string | number | boolean;
 type IntakeSession = {
   id: string; key: string; expires: number; index: number; failures: number; busy: boolean;
   answers: Map<string, IntakeValue>; resource?: string; status: "pending" | "complete" | "ended";
+  /** On a call, the start of a number the caller is still reading out (see answerIntake). */
+  partial?: string;
 };
 
 const sessions = new Map<string, IntakeSession>();
@@ -115,14 +117,57 @@ export function beginIntake(scope: Scope, intake: AgentIntake, id = randomBytes(
 
 export function finishIntake(id: string) { sessions.delete(id); }
 
-const spokenDigits = new Map([
+// Numbers as people say them: "99887 76655", "nine nine eight…", "ninety-nine eighty-eight…", "double nine",
+// "oh" for zero, in English and Hindi digits.
+const digitWords = new Map<string, string>([
   ...["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
     .map((word, digit) => [word, String(digit)] as const),
   ...["शून्य", "एक", "दो", "तीन", "चार", "पाँच", "छह", "सात", "आठ", "नौ"]
     .map((word, digit) => [word, String(digit)] as const),
+  ["पांच", "5"], ["छः", "6"],
 ]);
+const teenWords = new Map(["ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+  .map((word, index) => [word, String(10 + index)] as const));
+const tenWords = new Map(["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+  .map((word, index) => [word, String(index + 2)] as const));
+const repeatWords = new Map([["double", 2], ["triple", 3]]);
+// Words said around an answer that are not part of it ("yeah, it's NH 390627", "my mobile number is …").
+const fillerWords = new Set(["yes", "yeah", "yep", "ya", "okay", "ok", "sure", "so", "um", "umm", "uh", "er", "hmm", "well",
+  "alright", "it's", "its", "it", "is", "that's", "that", "this", "my", "the", "number", "policy", "record", "reference",
+  "mobile", "phone", "cell", "code", "verification", "i", "think", "here", "and", "please"]);
 
-function answerValue(kind: IntakeQuestion["kind"], value: string): IntakeValue | undefined {
+const spokenDigit = (word: string | undefined) =>
+  word === undefined ? undefined : digitWords.get(word) ?? (/^\d$/.test(word) ? word : undefined) ?? (word === "oh" || word === "o" ? "0" : undefined);
+const numeric = (word: string | undefined) =>
+  word !== undefined && (/\d/.test(word) || digitWords.has(word) || teenWords.has(word) || tenWords.has(word) || repeatWords.has(word));
+
+/** The answer as words, with spoken numbers written as digits. */
+function spokenTokens(answer: string) {
+  const words = answer.replace(/[०-९]/g, digit => String("०१२३४५६७८९".indexOf(digit))).toLowerCase()
+    .replace(/(\p{L})-(?=\p{L})/gu, "$1 ")  // "ninety-nine"
+    .split(/[\s,;:!?]+|\.(?=\s|$)/u).filter(Boolean);
+  const tokens: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!, next = words[i + 1];
+    const times = repeatWords.get(word), repeated = spokenDigit(next);
+    if (times && repeated !== undefined) { tokens.push(repeated.repeat(times)); i++; continue; }
+    const tens = tenWords.get(word);
+    if (tens) {
+      const unit = next === undefined ? undefined : digitWords.get(next);
+      if (unit && unit !== "0") { tokens.push(tens + unit); i++; } else tokens.push(tens + "0");
+      continue;
+    }
+    const value = teenWords.get(word) ?? digitWords.get(word)
+      ?? ((word === "oh" || word === "o") && (numeric(words[i - 1]) || numeric(next)) ? "0" : undefined);
+    tokens.push(value ?? word);
+  }
+  return tokens;
+}
+
+const digitsIn = (answer: string) => spokenTokens(answer).join("").replace(/\D/g, "");
+const fewestDigits: Partial<Record<IntakeQuestion["kind"], number>> = { phone: 7, code: 4 };
+
+export function answerValue(kind: IntakeQuestion["kind"], value: string): IntakeValue | undefined {
   const answer = value.trim();
   if (!answer || answer.length > 280) return;
   if (kind === "text") return answer;
@@ -143,33 +188,49 @@ function answerValue(kind: IntakeQuestion["kind"], value: string): IntakeValue |
     const timestamp = Date.parse(date);
     return Number.isFinite(timestamp) && new Date(timestamp).toISOString().startsWith(date) ? date : undefined;
   }
-  const digits = answer.replace(/[०-९]/g, digit => String("०१२३४५६७८९".indexOf(digit)))
-    .split(/(\s+|[,.!?])/).map(chunk => spokenDigits.get(chunk.toLowerCase()) ?? chunk).join("");
-  if (kind === "number") {
-    const number = digits.replace(/[\s,]/g, "").replace(/[.!?]+$/, "");
-    return /^-?\d+(?:\.\d+)?$/.test(number) && Number.isFinite(Number(number)) ? Number(number) : undefined;
-  }
-  if (kind === "reference") {
-    const reference = digits.replace(/^\s*(?:(?:my )?(?:policy|record|reference) number is )/i, "")
-      .replace(/[\s,.!?]/g, "").toUpperCase();
-    return /^(?=.*\d)[A-Z0-9-]{3,40}$/.test(reference) ? reference : undefined;
-  }
   if (kind === "phone") {
-    const phone = digits.replace(/^\s*(?:(?:my )?(?:phone|mobile) number is )/i, "").replace(/[\s(),.!?+-]/g, "");
+    const phone = digitsIn(answer);  // every digit said, whatever words came around them
     return /^\d{7,15}$/.test(phone) ? phone : undefined;
   }
-  const code = digits.replace(/^\s*(?:(?:the |my )?(?:verification )?code is )/i, "").replace(/[\s,.!?]/g, "");
-  return /^\d{4,12}$/.test(code) ? code : undefined;
+  if (kind === "code") {
+    const code = digitsIn(answer);
+    return /^\d{4,12}$/.test(code) ? code : undefined;
+  }
+  const words = spokenTokens(answer).filter(word => !fillerWords.has(word));
+  if (kind === "number") {
+    const number = words.join("").replace(/,/g, "");
+    return /^-?\d+(?:\.\d+)?$/.test(number) && Number.isFinite(Number(number)) ? Number(number) : undefined;
+  }
+  // reference: the parts with digits, and letters said as letters: "N H" or "NH" (speech-to-text writes letters it
+  // heard spelled out in capitals). Other words are dropped, not glued in: spoken letters often come back as a
+  // made-up word ("Anitch 390627"), and a record system that knows its prefix still finds "390627".
+  const spelled = new Set(answer.match(/\b[A-Z]{1,4}\b/g)?.map(letters => letters.toLowerCase()));
+  const reference = words.filter(word => /\d/.test(word) || word.length <= 2 || spelled.has(word)).join("")
+    .replace(/[^\p{L}\p{N}-]/gu, "").toUpperCase();
+  return /^(?=.*\d)[A-Z0-9-]{3,40}$/.test(reference) ? reference : undefined;
 }
 
 export async function answerIntake(state: IntakeSession, intake: AgentIntake, answer: string, language: string,
-  fallback: string, verify: (answers: ReadonlyMap<string, IntakeValue>) => Promise<{ resource?: string } | undefined>) {
+  fallback: string, verify: (answers: ReadonlyMap<string, IntakeValue>) => Promise<{ resource?: string } | undefined>,
+  pieces = false) {
   const done = () => ({ session_id: state.id, status: state.status });
   if (state.status !== "pending") return { ...done(), message: "" };
   const say = (english: string, hindi: string) => language.split("-")[0] === "hi" ? hindi : english;
   const prompt = () => localizedText(intake.questions[state.index]?.prompt, language, fallback);
   const question = intake.questions[state.index]!;
-  const value = answerValue(question.kind, answer);
+  // On a call, a number read out in groups can arrive in pieces when the caller pauses: a piece with too few digits
+  // to be the answer is kept, nothing is said, and the next piece is added to it.
+  const heard = state.partial ? `${state.partial} ${answer}` : answer;
+  const value = answerValue(question.kind, heard);
+  const needed = fewestDigits[question.kind];
+  if (value === undefined && pieces && needed && heard.length <= 280) {
+    const count = digitsIn(heard).length;
+    if (digitsIn(answer).length > 0 && count < needed) {  // only pieces of the number: anything else gets an answer
+      state.partial = heard;
+      return { ...done(), message: "" };
+    }
+  }
+  state.partial = undefined;
   if (value === undefined) return { ...done(), message: say("I couldn’t read that answer. ", "मैं आपका जवाब समझ नहीं पाई। ") + prompt() };
   const mapped = intake.verification ? intake.verification.inputs.some(input => input.question_id === question.id) : question.kind !== "text";
   if (intake.verify_record && mapped) state.answers.set(question.id, value);

@@ -144,6 +144,11 @@ Model settings can inherit the tenant provider's model. Preview voices in the ed
 rate and pronunciation rules. A language needs active providers and a configured voice to appear as a call option.
 
 **Voice → Listening** controls microphone sensitivity, how many words interrupt the agent, and push to talk.
+**Wait after the caller pauses** (default 1.2 seconds) is how long the caller can stop between sentences and
+still be in the same turn: the agent answers once they have been silent that long and sound finished, so
+several sentences reach it as one message. A longer wait suits callers who pause to think; every answer
+starts that much later. If the caller goes on talking after the turn has ended, their new turn replaces the
+answer still being prepared and includes everything they said.
 **Voice → Call flow** controls the timing and wording of holding messages and when to check in or hang up
 after silence. Built-in call prompts use English for languages without a translation. You can provide holding
 messages for each configured language.

@@ -60,7 +60,7 @@ export async function chatCompletion(
   messages: LlmMessage[],
   tools?: LlmToolDef[],
   timeoutMs?: number,
-  observation?: { trace?: ActivityTrace; purpose: string },
+  observation?: { trace?: ActivityTrace; purpose: string; signal?: AbortSignal },
 ): Promise<LlmResponse> {
   const end = observation?.trace?.start("llm");
   const model = { provider_id: provider.id, provider: provider.name, requested: provider.model,
@@ -68,6 +68,9 @@ export async function chatCompletion(
   const effectiveTimeout = timeoutMs ?? config.ai.llmTimeoutMs;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+  // The turn was replaced (the caller spoke again): stop waiting for this answer.
+  const cancel = () => controller.abort();
+  observation?.signal?.addEventListener("abort", cancel, { once: true });
 
   try {
     const apiKey = resolveProviderKey(provider);
@@ -101,11 +104,13 @@ export async function chatCompletion(
     return { content: choice.message?.content ?? null, tool_calls: rawToolCalls, model: model.reported };
   } catch (error) {
     end?.("error", model);
+    if (observation?.signal?.aborted) throw providerError("LLM request cancelled: the turn was replaced");
     if (controller.signal.aborted) throw providerError(`LLM request timed out after ${effectiveTimeout}ms`);
     if (error instanceof Error && "code" in error && error.code === "AI_PROVIDER_ERROR") throw error;
     throw providerError("LLM provider request failed");
   } finally {
     clearTimeout(timer);
+    observation?.signal?.removeEventListener("abort", cancel);
   }
 }
 

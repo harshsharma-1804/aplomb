@@ -28,7 +28,10 @@ import { intakeVerificationArgs, intakeVerificationTool, mappedVerificationResul
 
 type Deployment = NonNullable<ReturnType<typeof agentRegistryRepo.deployment>>;
 type Bot = NonNullable<ReturnType<typeof aiBotRepo.findById>>;
-const voiceTurns = new Set<string>();
+// The turn each live call is answering. A caller who pauses and goes on talking sends a new turn that
+// already holds what they said before: it replaces the running one instead of being turned away.
+const voiceTurns = new Map<string, { controller: AbortController; settled: Promise<void> }>();
+const superseded = { error: "A newer turn from the caller replaced this one.", code: "TURN_SUPERSEDED" };
 const router = Router();
 const windows = new Map<string, { until: number; count: number }>();
 const unavailable = { error: "Agent deployment unavailable.", code: "NOT_FOUND" };
@@ -216,17 +219,30 @@ router.post("/internal/voice/:sessionId/:action", async (req, res) => {
     if (state) state.status = "ended";
     return void res.json({ message: closing, ended: true });
   }
-  if (voiceTurns.has(session.id)) return void res.status(409).json({ error: "The previous voice turn is still completing." });
-  voiceTurns.add(session.id);
+  const previous = voiceTurns.get(session.id);
+  const controller = new AbortController();
+  let settle!: () => void;
+  const current = { controller, settled: new Promise<void>(resolve => { settle = resolve; }) };
+  voiceTurns.set(session.id, current);
+  previous?.controller.abort();
   try {
+    await previous?.settled;  // its model call stops at once; a tool already running finishes first
+    controller.signal.throwIfAborted();  // an even newer turn arrived meanwhile
     const resource = intake?.enabled && intake.verify_record ? state?.resource : verifiedVoiceResource(session);
-    const result = await runDeploymentTurn(deployment, bot, input, principal, resource, "relay", trace, session.id, session.language ?? undefined);
+    const result = await runDeploymentTurn(deployment, bot, input, principal, resource, "relay", trace, session.id,
+      session.language ?? undefined, controller.signal);
+    controller.signal.throwIfAborted();
     if (!findVoiceSession(session.id) || (principal && !appSessionRepo.findValid(getDb(), principal.sessionId, principal.appId))) {
       return void res.status(401).json({ error: "The app session ended.", code: "AUTH_REQUIRED" });
     }
     res.json({ message: result.messages.at(-1)?.message ?? "", turn_id: trace.id });
-  } catch (error) { providerError(res, error); }
-  finally { voiceTurns.delete(session.id); }
+  } catch (error) {
+    if (controller.signal.aborted) res.status(409).json(superseded);
+    else providerError(res, error);
+  } finally {
+    settle();
+    if (voiceTurns.get(session.id) === current) voiceTurns.delete(session.id);
+  }
 });
 
 router.use("/:deploymentId", (req, res, next) => {
@@ -373,6 +389,7 @@ function validMessages(input: unknown): input is BotChatMessage[] {
 function runDeploymentTurn(
   deployment: Deployment, bot: Bot, input: BotChatMessage[], principal: SessionPrincipal | null,
   resourceId: string | undefined, source: "browser" | "client" | "relay", trace: ActivityTrace, voiceSessionId?: string, language?: string,
+  signal?: AbortSignal,
 ) {
   const history = input.map(({ from, message }) => ({ from, to: from === "user" ? "bot" : "user", message }));
   const { settings, appPermissions, policy, accessInstruction } = trace.measure(
@@ -382,7 +399,7 @@ function runDeploymentTurn(
   return runObservedAgentTurn(history, principal?.sub ?? "", {
     id: bot.id, name: bot.name, allowedProviderIds: bot.allowed_provider_ids, appPermissions,
     rules: bot.rules, persona: bot.persona, limits: bot.limits, toolPolicy: policy,
-    behaviour: settings.behaviour, language,
+    behaviour: settings.behaviour, language, signal,
     accessInstruction: voice ? accessInstruction + " Respond in short, plain-text sentences for a live voice call." : accessInstruction,
     knowledge: retrieveAgentKnowledge(getDb(), settings, history.at(-1)!.message, Boolean(principal), trace),
     session: principal ? { appId: principal.appId, sub: principal.sub, email: principal.email } : undefined,
@@ -449,7 +466,7 @@ async function submitIntake(req: Request, res: Response, deployment: Deployment,
         const resource = verifiedResource(result);
         return resource ? { resource } : undefined;
       } catch { return undefined; }
-    });
+    }, channel === "voice");
     res.json(reply);
   } finally { state.busy = false; }
 }

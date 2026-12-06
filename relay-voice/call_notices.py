@@ -119,6 +119,8 @@ class CallNotices:
         await self.on_end()
 
     def begin_turn(self):
+        if self.hold_timer:  # the previous turn was cut off by the caller: its holding lines go with it
+            self.hold_timer.cancel()
         self.thinking = True
         self.caller_speaking = False
         self.checks = 0

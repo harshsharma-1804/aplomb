@@ -126,6 +126,9 @@ function Listening({ value, disabled, update }: {
             <option value="off">Off</option><option value="optional">Let the caller choose</option><option value="required">Required</option>
           </select>
         </Field>
+        {/* Sentences said with shorter pauses between them reach the agent as one message. */}
+        <TimeField label="Wait after the caller pauses" min={0.3} max={5} value={value.pauseMs ?? DEFAULT_PAUSE_MS}
+          disabled={disabled} onChange={pauseMs => update({ ...value, pauseMs })} />
       </div>
       <details>
         <summary>Advanced speech detector</summary>
@@ -140,6 +143,8 @@ function Listening({ value, disabled, update }: {
     </div>
   </Card>;
 }
+
+const DEFAULT_PAUSE_MS = 1200;  // the call runtime's default when an agent hasn't set one
 
 function TimeField({ label, value, min, max, disabled, onChange }: {
   label: string; value: number; min: number; max: number; disabled: boolean; onChange: (value: number) => void;

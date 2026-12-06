@@ -29,6 +29,8 @@ from pipecat.runner.utils import create_transport
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.request_handler import SmallWebRTCRequest
+from pipecat.turns.user_stop import SpeechTimeoutUserTurnStopStrategy
+from pipecat.turns.user_turn_strategies import UserTurnStrategies, default_user_turn_stop_strategies
 from pipecat.workers.runner import WorkerRunner
 from pydantic import BaseModel, Field, SecretStr
 
@@ -105,6 +107,36 @@ class Offer(BaseModel):
     intake: bool = False
 
 
+DEFAULT_PAUSE_S = 1.2  # how long a caller may pause between sentences and still be in the same turn
+# While the caller answers verification questions: policy and phone numbers are read out in groups ("99 88 … 77 66"),
+# with longer breaks between them than between sentences.
+VERIFICATION_PAUSE_S = 2.0
+
+
+class CallerPause(SpeechTimeoutUserTurnStopStrategy):
+    """Pipecat's speech-timeout stop strategy, with a pause that lengthens while verification questions are asked.
+    Pipecat reads the pause each time the caller stops talking, so a change applies from their next pause."""
+
+    def __init__(self, pause_s: float):
+        super().__init__(user_speech_timeout=pause_s)
+        self.normal_s = pause_s
+
+    def verifying(self, active: bool) -> None:
+        self._user_speech_timeout = max(self.normal_s, VERIFICATION_PAUSE_S) if active else self.normal_s
+
+
+def caller_turns(stt, pause_ms: object) -> tuple[UserTurnStrategies, CallerPause]:
+    """When the caller's turn ends: once the smart-turn model hears a finished thought *and* the caller has been
+    silent for the pause (Listening → Wait after the caller pauses). Talking again inside it clears both, so
+    sentences said with short pauses between them reach the agent as one message, not the first one alone."""
+    pause_s = min(max(pause_ms / 1000, 0.3), 5.0) if isinstance(pause_ms, (int, float)) else DEFAULT_PAUSE_S
+    pause = CallerPause(pause_s)
+    stop = [*default_user_turn_stop_strategies(), pause]
+    interruption = turn_strategies(stt)  # the agent's interruption rule: how a turn starts while it talks
+    strategies = UserTurnStrategies(start=interruption.start, stop=stop) if interruption else UserTurnStrategies(stop=stop)
+    return strategies, pause
+
+
 def authenticate(authorization: str = Header(default="")):
     if len(TOKEN) < 32 or not secrets.compare_digest(authorization.encode(), f"Bearer {TOKEN}".encode()):
         raise HTTPException(401, "Orchestrator authentication required")
@@ -115,9 +147,11 @@ class GatewayBrain(FrameProcessor):
 
     def __init__(
         self, client: httpx.AsyncClient, session_id: str, timing: VoiceTimingObserver,
-        speech: SpeechSettings, widget: WidgetVoiceEvents | None, intake: bool,
+        speech: SpeechSettings, widget: WidgetVoiceEvents | None, intake: bool, pause: CallerPause,
     ):
         super().__init__()
+        self.pause = pause
+        pause.verifying(intake)
         self.client = client
         self.path = f"/__ai/agents/internal/voice/{session_id}/turn"
         self.timing = timing
@@ -138,10 +172,19 @@ class GatewayBrain(FrameProcessor):
             response = await self.client.post(self.path.removesuffix("/turn") + "/intake", json={"answer": answer})
             response.raise_for_status()
             result = response.json()
+            if result["status"] != "pending":
+                self.pause.verifying(False)
             if result["status"] == "complete":
                 self.intake_pending = False
                 if self.widget:
                     self.widget.hide_caller_captions = False
+            if not result["message"] and result["status"] == "pending":
+                # The caller paused partway through a number: say nothing and keep listening for the rest.
+                await self.notices.before_reply()
+                if self.widget:
+                    self.widget.send("listening")
+                self.notices.schedule_idle()
+                return
             reply = result["message"] or "Please start a new call to complete verification."
             # The caller said goodbye, or verification failed for good: nothing more can happen on this call.
             ending = result.get("ended") is True or result["status"] == "ended"
@@ -184,6 +227,9 @@ class GatewayBrain(FrameProcessor):
         ending = False
         try:
             response = await self.client.post(self.path, json={"messages": messages, "media": media})
+            if response.status_code == 409 and response.json().get("code") == "TURN_SUPERSEDED":
+                # The caller went on talking: their newer turn, which includes this one, is being answered.
+                return
             if response.status_code == 409:
                 reply = "I’m still working on your previous request. Give me a moment."
             elif response.status_code in {401, 404, 429}:
@@ -214,6 +260,8 @@ async def run_call(connection: SmallWebRTCConnection, offer: Offer):
     transport = await create_transport(
         arguments, {"webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True)}
     )
+    listening = dict(offer.speech.listening)
+    pause_ms = listening.pop("pauseMs", None)  # read here, not by the runtime's agent definition
     definition = AgentDefinition.model_validate({
         "schemaVersion": "0.1.0", "id": offer.session_id, "name": offer.name,
         "business": {"id": offer.session_id, "name": offer.name, "timezone": "UTC", "hours": {}},
@@ -221,7 +269,7 @@ async def run_call(connection: SmallWebRTCConnection, offer: Offer):
         "instructions": "",
         "voice": {"language": offer.speech.language, "voices": {offer.speech.tts.kind: offer.speech.voice},
                   "rate": offer.speech.rate, "pronunciations": offer.speech.pronunciations},
-        "stt": {**offer.speech.listening, "language": offer.speech.recognition_locale or offer.speech.language,
+        "stt": {**listening, "language": offer.speech.recognition_locale or offer.speech.language,
                 "keywords": offer.speech.keywords},
     })
     settings = get_settings()
@@ -230,18 +278,19 @@ async def run_call(connection: SmallWebRTCConnection, offer: Offer):
         asyncio.to_thread(build_tts, settings, definition, False, offer.speech.tts.choice()),
         asyncio.to_thread(build_vad, definition.stt),
     )
+    strategies, pause = caller_turns(definition.stt, pause_ms)
     connected = asyncio.Event()
     async with httpx.AsyncClient(base_url=GATEWAY, headers={"Authorization": f"Bearer {TOKEN}"}, timeout=75) as client:
         user, assistant = LLMContextAggregatorPair(
             LLMContext(),
             user_params=LLMUserAggregatorParams(
-                vad_analyzer=vad, user_turn_strategies=turn_strategies(definition.stt),
+                vad_analyzer=vad, user_turn_strategies=strategies,
                 user_mute_strategies=mute_strategies() if offer.welcome else [],
             ),
         )
         timing = VoiceTimingObserver(client, offer.session_id)
         widget = WidgetVoiceEvents(connection, offer.intake) if offer.widget_events else None
-        brain = GatewayBrain(client, offer.session_id, timing, offer.speech, widget, offer.intake)
+        brain = GatewayBrain(client, offer.session_id, timing, offer.speech, widget, offer.intake, pause)
         timing.on_event = brain.notices.frame
         pipeline = Pipeline([
             transport.input(), stt, user, brain, tts, transport.output(), assistant,

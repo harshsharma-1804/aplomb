@@ -78,6 +78,7 @@ export interface VoiceSettings {
     sensitivity: "low" | "normal" | "high";
     interruptionMinWords: number;
     pushToTalk: "off" | "optional" | "required";
+    pauseMs?: number;
     vad: { minVolume?: number; confidence?: number; startSecs?: number };
   };
   waiting: {

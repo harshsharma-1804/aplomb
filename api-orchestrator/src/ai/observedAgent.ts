@@ -36,7 +36,8 @@ export async function runObservedAgentTurn(
       response_ms: context.channel === "chat" ? elapsed : null }, trace);
     return result;
   } catch (error) {
-    recordActivity(getDb(), { ...entry, outcome: "error", duration_ms: trace.elapsed() }, trace);
+    const outcome = options.signal?.aborted ? "interrupted" : "error";  // replaced by the caller's next turn
+    recordActivity(getDb(), { ...entry, outcome, duration_ms: trace.elapsed() }, trace);
     throw error;
   }
 }

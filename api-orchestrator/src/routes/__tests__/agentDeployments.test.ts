@@ -379,6 +379,38 @@ describe("Agent deployments", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it("lets a caller's next voice turn replace the one still being answered instead of turning it away", async () => {
+    clearCalls();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ sdp: "v=0", type: "answer" })));
+    try {
+      const session = (await request(`${restaurantId}/voice`, {
+        body: { type: "offer", sdp: "v=0\r\nvalid-offer" }, headers: { Origin: origin },
+      })).json();
+      const turn = `internal/voice/${session.session_id}/turn`;
+      const headers = { Authorization: `Bearer ${process.env.ORCH_RELAY_TOKEN}` };
+      const said = { from: "user", to: "bot", message: "My policy number is" };
+      // The first answer is still waiting on the model when the caller goes on talking.
+      let firstSignal: AbortSignal | undefined;
+      let started!: () => void;
+      const waiting = new Promise<void>(resolve => { started = resolve; });
+      mocks.chat.mockImplementationOnce((_provider, _messages, _tools, _timeout, observation) => new Promise((_resolve, reject) => {
+        firstSignal = observation?.signal;
+        observation?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        started();
+      }));
+      const first = request(turn, { body: { messages: [said] }, headers });
+      await waiting;
+      const second = await request(turn, { body: { messages: [said, { from: "user", to: "bot", message: "NH-204518" }] }, headers });
+      expect(second.status).toBe(200);
+      expect(second.json().message).toBe("Agent reply");
+      expect(JSON.stringify(mocks.chat.mock.calls.at(-1)?.[1])).toContain("NH-204518");
+      expect(firstSignal?.aborted).toBe(true);
+      const replaced = await first;
+      expect(replaced.status).toBe(409);
+      expect(replaced.json()).toMatchObject({ code: "TURN_SUPERSEDED" });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("saves localized openings and routes voice recognition and synthesis independently", async () => {
     const db = getDb();
     const settings = agentRegistryRepo.settings(db, restaurantBotId);
@@ -400,6 +432,7 @@ describe("Agent deployments", () => {
     };
     voice.default_language = locale;
     voice.listening.pushToTalk = "optional";
+    voice.listening.pauseMs = 1500;
     voice.waiting.phrases.first[locale] = "Je vérifie.";
     const behaviour = {
       style: "Speak plainly", instructions: "Ask one question at a time.",
@@ -413,6 +446,8 @@ describe("Agent deployments", () => {
         method: "PUT", headers: admin, body: { voice, languages: { options: ["en", locale, "hi"], default: "en" } },
       });
       expect(saved.status).toBe(200);
+      const tooShort = { ...voice, listening: { ...voice.listening, pauseMs: 100 } };
+      expect((await request(`${endpoint}/settings`, { method: "PUT", headers: admin, body: { voice: tooShort } })).status).toBe(400);
       const editor = { persona: "Restaurant host", rules: ["Help with reservations."], behaviour };
       const result = await request(`${endpoint}/behaviour`, { method: "PUT", headers: admin, body: editor });
       expect(result.status).toBe(200);
@@ -441,6 +476,7 @@ describe("Agent deployments", () => {
           language: locale, recognition_locale: locale, keywords: ["Montréal"], rate: 1.15, voice: "french-voice",
           stt: { label: stt.name, model: "french-stt" }, tts: { label: tts.name, model: "tenant-tts" },
           waiting: { phrases: { first: { [locale]: ["Je vérifie."] } } },
+          listening: { pushToTalk: "optional", pauseMs: 1500 },
         },
       });
     } finally {

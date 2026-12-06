@@ -164,4 +164,5 @@ export interface AgentDeployment {
   verifier_endpoint_id: string | null;
   challenge_endpoint_id: string | null;
   widget_design?: WidgetDesign | null;
+  saved_widget_design?: WidgetDesign | null;  // the last custom design while the default widget is chosen
 }

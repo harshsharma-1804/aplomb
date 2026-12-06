@@ -47,6 +47,8 @@ export interface DeploymentSettings {
   verifier_endpoint_id: string | null;
   challenge_endpoint_id: string | null;
   widget_design?: WidgetDesign | null;
+  /** The last custom design, kept while the default widget is chosen, so choosing "Custom design" again brings it back. */
+  saved_widget_design?: WidgetDesign | null;
 }
 
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
@@ -201,8 +203,9 @@ export const agentRegistryRepo = {
       const filter = and(eq(ai_agent_deployments.agent_id, agentId), eq(ai_agent_deployments.id, id));
       const current = tx.select().from(ai_agent_deployments).where(filter).get();
       if (!current) return undefined;
-      const { widget_design, widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand } = parseDeployment(current);
-      const settings = JSON.stringify({ widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand, ...input, widget_design });
+      const { widget_design, saved_widget_design, widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand } = parseDeployment(current);
+      const settings = JSON.stringify({ widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand, ...input,
+        widget_design, saved_widget_design });
       const row = tx.update(ai_agent_deployments).set({ settings }).where(filter).returning().get()!;
       tx.delete(ai_deployment_grants).where(eq(ai_deployment_grants.deployment_id, id)).run();
       return parseDeployment(row);
@@ -211,12 +214,16 @@ export const agentRegistryRepo = {
       .values({ id: `ad_${randomBytes(18).toString("base64url")}`, agent_id: agentId, settings: JSON.stringify(input) }).returning().get());
   },
 
-  saveWidgetDesign(db: DrizzleDb, agentId: string, id: string, widget_design: WidgetDesign | null) {
+  /** `keep`: the custom design to keep while the default widget is chosen (the one being edited), else the last one. */
+  saveWidgetDesign(db: DrizzleDb, agentId: string, id: string, widget_design: WidgetDesign | null, keep?: WidgetDesign | null) {
     return db.transaction(tx => {
       const filter = and(eq(ai_agent_deployments.agent_id, agentId), eq(ai_agent_deployments.id, id));
       const current = tx.select().from(ai_agent_deployments).where(filter).get();
       if (!current) return undefined;
-      const settings = JSON.stringify({ ...JSON.parse(current.settings), widget_design });
+      const previous = JSON.parse(current.settings) as DeploymentSettings;
+      // Switching to the default widget keeps the custom design (saved_widget_design) for switching back.
+      const saved_widget_design = widget_design ?? keep ?? previous.widget_design ?? previous.saved_widget_design ?? null;
+      const settings = JSON.stringify({ ...previous, widget_design, saved_widget_design });
       return parseDeployment(tx.update(ai_agent_deployments).set({ settings }).where(filter).returning().get()!);
     });
   },

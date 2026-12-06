@@ -1437,6 +1437,16 @@ describe("Agent deployments", () => {
     const reset = await request(`${endpoint}/widget-design`, { method: "PUT", body: { design: null }, headers: admin });
     expect(reset.status).toBe(200);
     expect((await getConfig()).json().widget_design).toBeNull();
+    // The default widget keeps the custom design for switching back, and visitors never get it.
+    expect(reset.json()).toMatchObject({ widget_design: null, saved_widget_design: design });
+    expect((await getConfig()).json()).not.toHaveProperty("saved_widget_design");
+    const resaved = await request(endpoint, { method: "PUT", body: reset.json(), headers: admin });
+    expect(resaved.json()).toMatchObject({ widget_design: null, saved_widget_design: design });
+    // Saving the default widget with a design being edited keeps that one instead.
+    const edited = { ...design, css: design.css + "\n.extra{color:red}" };
+    const kept = await request(`${endpoint}/widget-design`, { method: "PUT", body: { design: null, keep: edited }, headers: admin });
+    expect(kept.json().saved_widget_design.css).toContain(".extra");
+    expect((await getConfig()).json().widget_design).toBeNull();
   });
 
   it("summarizes workspace traffic and actionable alerts within existing dashboard permissions", async () => {

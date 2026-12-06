@@ -391,7 +391,9 @@ router.get("/:agentId/deployments", (req, res) => { res.json(agentRegistryRepo.d
 router.put("/:agentId/deployments/:id/widget-design", (req, res) => {
   try {
     const design = req.body?.design === null ? null : parseWidgetDesign(req.body?.design);
-    const row = agentRegistryRepo.saveWidgetDesign(getDb(), req.params.agentId, req.params.id, design);
+    // Choosing the default widget can send the custom design being edited, to keep for switching back.
+    const keep = design === null && req.body?.keep ? parseWidgetDesign(req.body.keep) : undefined;
+    const row = agentRegistryRepo.saveWidgetDesign(getDb(), req.params.agentId, req.params.id, design, keep);
     if (!row) return void res.status(404).json(missing);
     res.json(row);
   } catch (error) {

@@ -21,7 +21,8 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
   const [starter, setStarter] = useState<WidgetDesign>();
   const [appearance, setAppearance] = useState(() => appearanceOf(deployment));
   const [custom, setCustom] = useState(Boolean(deployment.widget_design));
-  const [draft, setDraft] = useState(deployment.widget_design ?? undefined);
+  // Choosing "Default widget" keeps the custom design on the deployment, so it comes back here when switching again.
+  const [draft, setDraft] = useState(deployment.widget_design ?? deployment.saved_widget_design ?? undefined);
   const [validated, setValidated] = useState<{ source: WidgetDesign; design: WidgetDesign }>();
   const [source, setSource] = useState<Source>("appearance");
   const [mobile, setMobile] = useState(false);
@@ -69,8 +70,10 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
         row = await api.put<AgentDeployment>(`${path}/${deployment.id}`, { ...deployment, ...appearance }, { quiet: true });
       }
       const next = custom && validated ? validated.design : null;
-      if (!same(deployment.widget_design, next)) {
-        row = await api.put<AgentDeployment>(`${path}/${deployment.id}/widget-design`, { design: next });
+      // The default widget: the custom design (as edited here, if it was) stays on the deployment for switching back.
+      const keep = !next && validated && validated.source === draft ? validated.design : undefined;
+      if (!same(deployment.widget_design, next) || (keep && !same(deployment.saved_widget_design, keep))) {
+        row = await api.put<AgentDeployment>(`${path}/${deployment.id}/widget-design`, { design: next, ...(keep ? { keep } : {}) });
       }
       onPublished(row);
     } catch (error) {

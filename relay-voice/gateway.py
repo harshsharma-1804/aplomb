@@ -166,6 +166,7 @@ class GatewayBrain(FrameProcessor):
         self.widget = widget
         self.intake_pending = intake
         self.notices = CallNotices(speech.language, speech.waiting, speech.idle, self.notice)
+        self.notices.ask_holding = self.holding_line
         # The caller's first answer is to the language question, when the agent asks one (see choose_language).
         self.language_pending = ask_language
         self.switch_language: Callable[[str], Awaitable[None]] | None = None
@@ -174,6 +175,12 @@ class GatewayBrain(FrameProcessor):
 
     async def notice(self, text: str):
         await self.push_frame(TTSSpeakFrame(text, append_to_context=False))
+
+    async def holding_line(self, stage: str) -> dict:
+        """What Orchestrator says about the slow answer under way, for a holding line (see CallNotices.hold)."""
+        response = await self.client.post(self.path.removesuffix("/turn") + "/holding", json={"stage": stage})
+        response.raise_for_status()
+        return response.json()
 
     async def choose_language(self, frame: LLMContextFrame, answer: str) -> bool:
         """The caller answered the language question: switch the call to the language Orchestrator recognised and say
@@ -268,7 +275,7 @@ class GatewayBrain(FrameProcessor):
             return
 
         turn, media = self.timing.begin()
-        self.notices.begin_turn()
+        self.notices.begin_turn(agent_turn=True)
         if self.widget:
             self.widget.send("thinking")
         turn_id = None

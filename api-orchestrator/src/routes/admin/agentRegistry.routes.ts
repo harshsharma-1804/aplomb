@@ -285,8 +285,8 @@ router.put("/:agentId/settings", (req, res) => {
   } catch (error) {
     return void res.status(400).json(bad(error instanceof Error ? error.message : "Invalid voice settings."));
   }
-  if (typeof body.chat !== "boolean" || (!body.chat && !voice) || !Array.isArray(body.tools) || body.tools.length > 100) {
-    return void res.status(400).json(bad("Enable chat or voice and select up to 100 tools."));
+  if (!Array.isArray(body.tools) || body.tools.length > 100) {
+    return void res.status(400).json(bad("Select up to 100 tools."));
   }
   const bot = aiBotRepo.findById(db, req.params.agentId)!;
   const catalog = new Map(buildTools().filter(tool => toolAllowedByApp(tool, bot.app_permissions))
@@ -313,7 +313,7 @@ router.put("/:agentId/settings", (req, res) => {
   }
   res.json(agentRegistryRepo.saveSettings(db, req.params.agentId, {
     ...current,
-    business_id, shared_knowledge: body.shared_knowledge === true, chat: body.chat,
+    business_id, shared_knowledge: body.shared_knowledge === true, chat: true,
     all_business_knowledge: body.all_business_knowledge, additional_knowledge,
     languages, voice, behaviour: current.behaviour, tools: req.body?.tools === undefined ? current.tools : tools,
   }));
@@ -439,7 +439,7 @@ function saveDeployment(req: import("express").Request, res: import("express").R
     !app || !app.auth_required || !["session", "both"].includes(app.auth_mode) || !login_url
   ))) return void res.status(400).json(bad("Choose a session-enabled app and enter its login page URL."));
   if (typeof body.chat !== "boolean" || typeof body.voice !== "boolean"
-    || (!body.chat && !body.voice) || (body.chat && !settings.chat) || (body.voice && !settings.voice)) {
+    || (!body.chat && !body.voice) || (body.voice && !settings.voice)) {
     return void res.status(400).json(bad("Select at least one channel enabled for this agent."));
   }
   if (verifier_endpoint_id || challenge_endpoint_id) {

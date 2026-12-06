@@ -105,7 +105,7 @@ export async function chatCompletion(
   } catch (error) {
     end?.("error", model);
     if (observation?.signal?.aborted) throw providerError("LLM request cancelled: the turn was replaced");
-    if (controller.signal.aborted) throw providerError(`LLM request timed out after ${effectiveTimeout}ms`);
+    if (controller.signal.aborted) throw Object.assign(providerError(`LLM request timed out after ${effectiveTimeout}ms`), { timedOut: true });
     if (error instanceof Error && "code" in error && error.code === "AI_PROVIDER_ERROR") throw error;
     throw providerError("LLM provider request failed");
   } finally {

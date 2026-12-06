@@ -68,7 +68,8 @@ export const agentRegistryRepo = {
   settings(db: Pick<DrizzleDb, "select">, agentId: string): AgentSettings {
     const row = db.select().from(ai_agent_settings).where(eq(ai_agent_settings.agent_id, agentId)).get();
     return row
-      ? { ...DEFAULT_AGENT_SETTINGS, ...JSON.parse(row.settings), business_id: row.business_id }
+      // Chat is always on for an agent; each deployment chooses its own channels (an older "Enable chat" switch is ignored).
+      ? { ...DEFAULT_AGENT_SETTINGS, ...JSON.parse(row.settings), business_id: row.business_id, chat: true }
       : DEFAULT_AGENT_SETTINGS;
   },
 

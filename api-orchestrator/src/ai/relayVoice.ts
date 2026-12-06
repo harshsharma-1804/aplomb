@@ -98,6 +98,7 @@ export function relaySpeechSettings(routes: ReturnType<typeof voiceRoutes>, rout
     listening: voice.listening,
     waiting: {
       ...voice.waiting,
+      style: undefined,  // the orchestrator applies it (see holdingLine); the relay's settings don't have it
       phrases: Object.fromEntries(Object.entries(voice.waiting.phrases).map(([stage, translations]) => [
         stage, Object.fromEntries(Object.entries(translations).map(([language, phrase]) => [language, [phrase]])),
       ])),

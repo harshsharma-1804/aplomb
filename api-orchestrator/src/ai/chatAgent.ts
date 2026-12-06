@@ -147,6 +147,11 @@ export interface ChatAgentOptions {
   accessInstruction?: string;
   /** Aborted when a newer turn replaces this one (a voice caller spoke again): stop instead of answering. */
   signal?: AbortSignal;
+  /** Each model step as it completes: the tools it calls (none for the answer) and what it wrote with them. */
+  onStep?: (step: { tools: string[]; text: string | null }) => void;
+  /** Ask again once when the model doesn't answer a step in time (a live call: a stalled request usually answers
+   * on a second try, sooner than the caller would otherwise wait). */
+  retryStalled?: boolean;
 }
 
 export async function runChatAgent(
@@ -234,7 +239,13 @@ export async function runChatAgent(
   while (iterations < maxIter) {
     iterations++;
 
-    const response = await chatCompletion(provider, llmMessages, tools, limits.timeout_ms, { trace: bot.trace, purpose: "response", signal: bot.signal });
+    const step = () => chatCompletion(provider, llmMessages, tools, limits.timeout_ms, { trace: bot.trace, purpose: "response", signal: bot.signal });
+    let response;
+    try { response = await step(); } catch (error) {
+      if (!bot.retryStalled || !(error as { timedOut?: boolean }).timedOut || bot.signal?.aborted) throw error;
+      response = await step();
+    }
+    bot.onStep?.({ tools: response.tool_calls.map(tc => tc.name), text: response.content });
 
     if (response.tool_calls.length === 0) {
       finalContent = response.content;

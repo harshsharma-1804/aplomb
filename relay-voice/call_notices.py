@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import re
 from collections.abc import Awaitable, Callable
 
@@ -18,6 +19,19 @@ LINES = {
     "fr": ("Je vais vérifier.", "Merci de patienter. Je vérifie encore.", "Désolé pour l’attente. Je poursuis mes recherches."),
     "hi": ("एक पल, अभी देखकर बताते हैं।", "इंतज़ार के लिए धन्यवाद। अभी देखा जा रहा है।", "इंतज़ार के लिए माफ़ कीजिए। जानकारी अभी देखी जा रही है।"),
     "es": ("Voy a comprobarlo.", "Gracias por esperar. Sigo comprobándolo.", "Perdón por la demora. Sigo revisando la información."),
+}
+# The quick first line when the agent writes its holding lines (see hold): a person's "one moment", never the same
+# twice running on a call. Languages without a list say the agent's first holding message.
+FILLERS = {
+    "en": ("Hang on a moment.", "I'm on it.", "Sure, one sec.", "Bear with me a moment.", "Okay, just a moment.",
+           "Give me a second.", "Alright, one moment.", "Sure, hold on a sec."),
+    "hi": ("एक पल रुकिए।", "जी, बस एक सेकंड।", "ज़रा रुकिए।", "बस एक मिनट।", "जी, थोड़ा सा रुकिए।", "ठीक है, एक पल।"),
+    "bn": ("এক মুহূর্ত অপেক্ষা করুন।", "একটু দাঁড়ান।", "এক সেকেন্ড।", "ঠিক আছে, একটু অপেক্ষা করুন।", "এক মিনিট।"),
+    "fr": ("Un instant, s'il vous plaît.", "Je m'en occupe.", "Une seconde.", "Un petit moment.", "D'accord, un instant.",
+           "Très bien, une seconde."),
+    "es": ("Un momento, por favor.", "Enseguida.", "Un segundo.", "Deme un momento.", "Claro, un momento.", "Ahora mismo lo veo."),
+    "de": ("Einen Moment bitte.", "Ich kümmere mich darum.", "Eine Sekunde.", "Kleinen Moment.", "Gut, einen Augenblick."),
+    "pt": ("Um momento, por favor.", "Já vou ver.", "Só um segundo.", "Um instante.", "Certo, um momento."),
 }
 HANG_UP_AFTER_S = 1.0  # after the closing message stops playing
 CLOSE_BACKSTOP_S = 15.0  # if the end of the closing message is never reported
@@ -41,12 +55,18 @@ class CallNotices:
         self.idle = idle
         self.speak = speak
         self.on_end: Callable[[], Awaitable[None]] | None = None
+        # Asks Orchestrator about a slow answer: stage "first" -> {"say": a lookup is under way, "adaptive": the agent
+        # writes its holding lines}; "still" / "long" -> {"message": the line it wrote, or None}. See hold.
+        self.ask_holding: Callable[[str], Awaitable[dict]] | None = None
+        self.fillers_said: list[str] = []
+        self.last_line: str | None = None
         self.tasks: set[asyncio.Task] = set()
         self.hold_timer: asyncio.Task | None = None
         self.idle_timer: asyncio.Task | None = None
         self.holding = asyncio.Event()
         self.holding.set()
         self.thinking = False
+        self.agent_turn = False
         self.caller_speaking = False
         self.agent_speaking = False
         self.ending = False
@@ -140,9 +160,13 @@ class CallNotices:
         self.closed = True
         await self.on_end()
 
-    def begin_turn(self):
+    def begin_turn(self, agent_turn=False):
+        """A slow answer gets holding lines. `agent_turn`: the agent is answering a question (not an intake answer or
+        the language choice), so the first line depends on what it is doing (see hold)."""
         if self.hold_timer:  # the previous turn was cut off by the caller: its holding lines go with it
             self.hold_timer.cancel()
+        self.agent_turn = agent_turn
+        self.last_line = None  # the set messages may come again next turn (the fillers rotate on their own)
         self.thinking = True
         self.caller_speaking = False
         self.checks = 0
@@ -151,21 +175,56 @@ class CallNotices:
             self.hold_timer = self.task(self.hold())
 
     async def hold(self):
+        loop = asyncio.get_running_loop()
+        started = loop.time()
         first, second = self.waiting.first_after_ms / 1000, self.waiting.still_after_ms / 1000
         await asyncio.sleep(first)
-        await self.hold_line("first", 0)
-        await asyncio.sleep(second - first)
-        await self.hold_line("still", 1)
-        while self.thinking:
+        # An agent answer: the first line only if it is looking something up. When the agent writes its holding
+        # lines, that is a quick filler, then the lines it wrote for this question; its set messages stand in for any
+        # that aren't ready. Otherwise (and if Orchestrator can't say) the set messages, as always.
+        say, adaptive = True, False
+        if self.ask_holding and self.agent_turn:
+            try:
+                holding = await asyncio.wait_for(self.ask_holding("first"), 6)
+                say, adaptive = holding.get("say") is not False, holding.get("adaptive") is True
+            except Exception:
+                pass
+        if say:
+            await self.hold_line("first", 0, self.filler() if adaptive else None)
+        await asyncio.sleep(max(0.0, second - (loop.time() - started)))
+        await self.hold_line("still", 1, await self.written("still") if adaptive else None)
+        repeat = 0
+        while self.thinking:  # a long wait: the apology, then the still-working line, in turn
             await asyncio.sleep(self.waiting.apology_every_ms / 1000)
-            await self.hold_line("apology", 2)
+            line = await self.written("long") if adaptive and repeat == 0 else None
+            await self.hold_line("still" if repeat % 2 else "apology", 1 if repeat % 2 else 2, line)
+            repeat += 1
 
-    async def hold_line(self, name, index):
+    def filler(self):
+        options = FILLERS.get(self.base_language)
+        if not options:
+            return None
+        fresh = [line for line in options if line not in self.fillers_said] or [line for line in options if line != self.last_line]
+        line = random.choice(fresh)
+        self.fillers_said = [*self.fillers_said, line][-(len(options) // 2):]  # recent ones wait their turn; the order stays random
+        return line
+
+    async def written(self, stage):
+        try:
+            message = (await asyncio.wait_for(self.ask_holding(stage), 3)).get("message")
+            return message if isinstance(message, str) else None
+        except Exception:
+            return None
+
+    async def hold_line(self, name, index, line=None):
         if not self.thinking or self.caller_speaking or self.agent_speaking or not self.holding.is_set():
             return
         phrases = getattr(self.waiting.phrases, name)
         custom = phrases.get(self.language) or phrases.get(self.base_language)
-        line = custom[0] if custom else LINES.get(self.base_language, LINES["en"])[index]
+        line = (line or "").strip() or (custom[0] if custom else LINES.get(self.base_language, LINES["en"])[index])
+        if line == self.last_line:  # never the same line twice running
+            return
+        self.last_line = line
         self.holding.clear()
         await self.speak(line)
 

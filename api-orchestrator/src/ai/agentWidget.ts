@@ -421,11 +421,14 @@ export const agentWidget = String.raw`
 
   const show = text => { status.textContent = text || ""; };
   // Custom designs style voice mode from their root (.widget-root): data-call="connecting|listening|thinking|speaking" while a call runs.
+  // A deployment with voice and no chat opens on its voice screen: data-call="ready" until the call starts and after it ends.
   // The widget element carries it too, for the site's own CSS.
+  const voiceOnly = () => customLayout && Boolean(settings?.voice && !settings?.chat);
   const markCall = stage => {
     if (stage === "speaking" && host.dataset.call !== "speaking") transcriptTurn = true;
     for (const node of [host, designRoot]) {
       if (liveCall && stage) node.dataset.call = stage;
+      else if (!liveCall && voiceOnly()) node.dataset.call = "ready";
       else if (!liveCall) delete node.dataset.call;
     }
     syncCaptions();
@@ -434,7 +437,7 @@ export const agentWidget = String.raw`
   let expanded = false;
   let pageOverflow = null;
   function syncCaptions() {
-    captions.hidden = !captionsShown && !(expanded && (Boolean(liveCall) || !customLayout));
+    captions.hidden = !captionsShown && !(expanded && (Boolean(liveCall) || !customLayout || voiceOnly()));
   }
   function addTranscript(from, text) {
     const last = transcriptLines.at(-1);
@@ -528,6 +531,7 @@ export const agentWidget = String.raw`
     input.disabled = send.disabled = (busy && !chatTurn) || !ready || intakeUnavailable || intake?.status === "ended" || conversationEnded;
     voice.hidden = !settings?.voice || (customLayout && !voiceAvailable);
     voice.disabled = !liveCall && (busy || !ready || !voiceAvailable || intakeUnavailable);
+    if (!liveCall) markCall();
     if (!customLayout) {
       modeSwitch.hidden = !(settings?.chat && settings?.voice);
       chatArea.hidden = !settings?.chat || mode !== "chat";
@@ -668,7 +672,8 @@ export const agentWidget = String.raw`
       draw();
       show(!settings.chat && !settings.voice ? "This assistant is unavailable right now."
         : settings.intake && settings.intake_ready === false ? "Record verification is currently unavailable."
-        : settings.access === "session" && !authenticated ? "Sign in to start a conversation." : "");
+        : settings.access === "session" && !authenticated ? "Sign in to start a conversation."
+        : settings.widget_design && settings.voice && !settings.chat ? "Tap the button to start talking." : "");
       if (settings.widget_design) renderDesign(settings.widget_design);
     } catch (error) { show(error.message); }
     finally { loadingConfig = false; updateControls(); shell.hidden = false; }

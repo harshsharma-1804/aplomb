@@ -117,7 +117,9 @@ For voice, add the optional `captions` slot inside the panel to show the live tr
 `.agent-caption`). While a call runs, the design's root element (`.widget-root`) carries
 `data-call="connecting"`, `"listening"`, `"thinking"` or `"speaking"`, so CSS can switch to a voice screen, for
 example `[data-call] [data-widget="messages"] { display: none; }`. The voice button has
-`aria-pressed="true"` during the call.
+`aria-pressed="true"` during the call. A deployment with voice and no chat opens on that voice screen: before the
+call starts and after it ends the root carries `data-call="ready"` (style it with `[data-call="ready"]`, for
+example to show the voice button as a start button). Without voice, the voice button is hidden.
 Use layout elements, text, CSS, and embedded raster images, such as a PNG data URL. The design is drawn as HTML in
 the page, and its CSS applies only inside the widget: every selector is scoped to it, `html`, `body` and `:root`
 mean the widget itself (so `:root { --accent: #0a7f6f; }` sets the design's color), and `@keyframes` names are made
@@ -178,6 +180,20 @@ answer still being prepared and includes everything they said.
 **Voice → Call flow** controls the timing and wording of holding messages and when to check in or hang up
 after silence. Built-in call prompts use English for languages without a translation. You can provide holding
 messages for each configured language.
+
+Holding messages play only while the agent is looking something up; an answer given without a lookup (or a caller
+asking for a moment) gets no first message. **Holding messages** chooses their wording:
+
+- **Written by the agent to fit the question** (the default): first a quick filler ("Hang on a moment.", "I'm on
+  it."), varied and never twice running, in English, Hindi, Bengali, French, Spanish, German and Portuguese. Then
+  lines the agent's model writes for the question, in the call's language, from the last few messages: a
+  still-working line ("Still on it, finding your renewal date now.") and a long-wait apology. They never repeat a
+  line already said on the call, and they're written only for slow answers. The messages you set play whenever the
+  agent's lines aren't ready in time, and for the first line in other languages.
+- **Always use my messages**: the messages you set, word for word.
+
+A long wait alternates the long-wait and still-working messages. On a call, a model step that takes more than 18
+seconds is stopped and asked again once.
 
 In **Behaviour**, identity, speaking style, response instructions, and guardrail rules guide the chat and voice
 model. Add optional greetings and AI disclosures for each language. A recording disclosure plays at the beginning

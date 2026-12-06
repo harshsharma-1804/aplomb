@@ -47,7 +47,7 @@ export function AgentBindings({ agentId, permissionsKey, readonly }: { agentId: 
     setBusy(true);
     try {
       setSettings(await api.put<AgentSettings>(path, {
-        business_id: settings.business_id, shared_knowledge: settings.shared_knowledge, chat: settings.chat,
+        business_id: settings.business_id, shared_knowledge: settings.shared_knowledge,
         all_business_knowledge: settings.all_business_knowledge, additional_knowledge: settings.additional_knowledge,
         tools: settings.tools.filter(binding => tools.some(tool => tool.id === binding.endpoint_id)),
       }));
@@ -111,12 +111,6 @@ export function AgentBindings({ agentId, permissionsKey, readonly }: { agentId: 
             })}
           </ul>}
         </div>
-      </div>
-    </Card>
-    <Card>
-      <SectionHead title="Chat" />
-      <div className="ui-card__body">
-        <label className="ui-row"><input type="checkbox" disabled={readonly} checked={settings.chat} onChange={event => update({ chat: event.target.checked })} />Enable chat</label>
       </div>
     </Card>
     <Card>

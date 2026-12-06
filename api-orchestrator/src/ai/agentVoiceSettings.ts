@@ -26,6 +26,9 @@ export type VoiceTuning = {
 export type CallFlow = {
   waiting: {
     enabled: boolean; firstAfterMs: number; stillAfterMs: number; apologyEveryMs: number;
+    /** adaptive (the default): a quick varied filler first, then lines the agent writes about what the caller asked,
+     * these phrases standing in when those aren't ready. fixed: always these phrases. */
+    style?: "adaptive" | "fixed";
     phrases: { first: LocalizedText; still: LocalizedText; apology: LocalizedText };
   };
   idle: { enabled: boolean; afterMs: number; checkIns: number; endCall: boolean };
@@ -195,6 +198,7 @@ export function parseVoice(input: unknown, providerKind: (id: string) => string 
     waiting: {
       enabled: boolean(waiting.enabled), firstAfterMs: first, stillAfterMs: still,
       apologyEveryMs: number(waiting.apologyEveryMs, 5000, 120000, true),
+      style: oneOf(waiting.style ?? "adaptive", ["adaptive", "fixed"] as const),
       phrases: { first: localized(phrases.first, 280), still: localized(phrases.still, 280), apology: localized(phrases.apology, 280) },
     },
     idle: { enabled: boolean(idle.enabled), afterMs: number(idle.afterMs, 3000, 60000, true),

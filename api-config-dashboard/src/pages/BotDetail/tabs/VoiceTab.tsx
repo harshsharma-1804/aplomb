@@ -176,6 +176,15 @@ function CallFlow({ voice, languages, disabled, update }: {
             <TimeField label="Second message after" min={2} max={60} value={waiting.stillAfterMs} disabled={disabled} onChange={stillAfterMs => setWaiting({ stillAfterMs })} />
             <TimeField label="Repeat long wait message every" min={5} max={120} value={waiting.apologyEveryMs} disabled={disabled} onChange={apologyEveryMs => setWaiting({ apologyEveryMs })} />
           </div>
+          <Field label="Holding messages" hint={(waiting.style ?? "adaptive") === "adaptive"
+            ? "A quick filler such as “Hang on a moment.”, then lines the agent writes about what the caller asked (“Still pulling up your claim.”), never the same line twice in a call. Only while it looks something up. The messages below play when its lines aren’t ready."
+            : "Always the messages below, word for word."}>
+            <select className="ui-select" value={waiting.style ?? "adaptive"} disabled={disabled}
+              onChange={event => setWaiting({ style: event.target.value as "adaptive" | "fixed" })}>
+              <option value="adaptive">Written by the agent to fit the question</option>
+              <option value="fixed">Always use my messages</option>
+            </select>
+          </Field>
           <details>
             <summary>Customize holding messages</summary>
             <div className="ui-formgrid">

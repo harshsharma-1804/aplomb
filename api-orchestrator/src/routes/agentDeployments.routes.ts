@@ -9,10 +9,11 @@ import {
   voiceRoutes, relayConfigured, relayRequest, relaySpeechSettings, setVoiceSessionLanguage, verifiedVoiceResource,
 } from "../ai/relayVoice.js";
 import { chooseLanguage, confirmationTexts, languageConfirmation, languageQuestion } from "../ai/languageChoice.js";
+import { rememberHoldingLine, spokenHoldingLines, writeHoldingLines, type HoldingLines } from "../ai/holdingLines.js";
 import { autoTranslation, prepareTranslations } from "../ai/autoTranslate.js";
 import { goodbyeTexts } from "../ai/conversationEnding.js";
 import { allowsAgents, allowsFeature, meterUsage } from "../licensing/entitlements.js";
-import { type BotChatMessage } from "../ai/chatAgent.js";
+import { type BotChatMessage, type ChatAgentOptions } from "../ai/chatAgent.js";
 import { observeRejectedTurn, runObservedAgentTurn } from "../ai/observedAgent.js";
 import { getTools, getToolsForBot, type ToolDef } from "../ai/toolRegistry.js";
 import { executeTool, type ToolPolicy } from "../ai/toolExecutor.js";
@@ -33,7 +34,43 @@ type Deployment = NonNullable<ReturnType<typeof agentRegistryRepo.deployment>>;
 type Bot = NonNullable<ReturnType<typeof aiBotRepo.findById>>;
 // The turn each live call is answering. A caller who pauses and goes on talking sends a new turn that
 // already holds what they said before: it replaces the running one instead of being turned away.
-const voiceTurns = new Map<string, { controller: AbortController; settled: Promise<void> }>();
+type VoiceTurn = {
+  controller: AbortController; settled: Promise<void>;
+  lookup: Promise<boolean>; looked?: boolean;  // whether the agent's first step looks something up
+  adaptive: boolean; lines?: Promise<HoldingLines | null>; write: () => Promise<HoldingLines | null>;
+};
+const voiceTurns = new Map<string, VoiceTurn>();
+
+// Holding lines on a call follow what the agent is doing (see holdingLines.ts). When an answer is slow, the call asks
+// (`holding`, stage "first") whether to fill the wait: only when the agent is looking something up; a turn answered
+// without a lookup (or a caller saying "give me a second") gets no holding line. With the agent writing its holding
+// lines, that request also starts writing them, so only slow answers pay for it; the call fetches each ("still",
+// "long") when it is due. With "Always use my messages" the call says the set messages, as always.
+const LOOKUP_WAIT_MS = 4000;  // how long the call waits for the agent's first step before filling the wait anyway
+const LINES_WAIT_MS = 2000;  // how long a "still" or "long" line may still take before the set message is said
+const VOICE_STEP_MS = 18_000;  // a model step on a call (usually 2–5 s); twice this stays under the relay's 75 s wait
+type HoldingStage = "first" | "still" | "long";
+
+const wait = <T>(ms: number, value: T, timers: ReturnType<typeof setTimeout>[]) =>
+  new Promise<T>(resolve => { timers.push(setTimeout(() => resolve(value), ms)); });
+
+async function holdingLine(sessionId: string, stage: HoldingStage) {
+  const turn = voiceTurns.get(sessionId);
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  try {
+    if (stage === "first") {
+      if (!turn) return { say: false, adaptive: false, message: null };
+      if (!turn.adaptive) return { say: true, adaptive: false, message: null };
+      turn.lines ??= turn.write();
+      const lookup = await Promise.race([turn.lookup, wait(LOOKUP_WAIT_MS, null, timers)]);
+      return { say: lookup !== false, adaptive: true, message: null };
+    }
+    if (!turn?.lines || turn.looked === false) return { message: null };
+    const line = (await Promise.race([turn.lines, wait(LINES_WAIT_MS, null, timers)]))?.[stage] ?? null;
+    if (line) rememberHoldingLine(sessionId, line);
+    return { message: line };
+  } finally { timers.forEach(clearTimeout); }
+}
 const superseded = { error: "A newer turn from the caller replaced this one.", code: "TURN_SUPERSEDED" };
 const router = Router();
 const windows = new Map<string, { until: number; count: number }>();
@@ -191,7 +228,11 @@ router.post("/internal/voice/:sessionId/:action", async (req, res) => {
     return void res.status(401).json({ error: "The app session ended.", code: "AUTH_REQUIRED" });
   }
   endAuth(session.app_session_id ? "ok" : "skipped");
-  if (!["heartbeat", "turn", "intake", "language"].includes(req.params.action)) return void res.status(404).json(unavailable);
+  if (!["heartbeat", "turn", "intake", "language", "holding"].includes(req.params.action)) return void res.status(404).json(unavailable);
+  if (req.params.action === "holding") {
+    const stage: HoldingStage = ["still", "long"].includes(req.body?.stage) ? req.body.stage : "first";
+    return void res.json(await holdingLine(session.id, stage));
+  }
   const billed = trace.measure("entitlement", () => chargeVoiceSession(session.id));
   if (!billed) {
     return void res.status(429).json({ error: "Monthly browser voice limit reached.", code: "MONTHLY_LIMIT_REACHED" });
@@ -238,7 +279,13 @@ router.post("/internal/voice/:sessionId/:action", async (req, res) => {
   const previous = voiceTurns.get(session.id);
   const controller = new AbortController();
   let settle!: () => void;
-  const current = { controller, settled: new Promise<void>(resolve => { settle = resolve; }) };
+  let looked!: (lookup: boolean) => void;
+  const writing = new AbortController();
+  const current: VoiceTurn = { controller, settled: new Promise<void>(resolve => { settle = resolve; }),
+    lookup: new Promise<boolean>(resolve => { looked = resolve; }),
+    adaptive: !(settings.voice && "waiting" in settings.voice && settings.voice.waiting.style === "fixed"),
+    write: () => writeHoldingLines(aiBotRepo.getActiveProviderFull(getDb(), bot.allowed_provider_ids), input,
+      session.language ?? configuredLanguages(settings).default, spokenHoldingLines(session.id), AbortSignal.any([controller.signal, writing.signal])) };
   voiceTurns.set(session.id, current);
   previous?.controller.abort();
   try {
@@ -246,7 +293,10 @@ router.post("/internal/voice/:sessionId/:action", async (req, res) => {
     controller.signal.throwIfAborted();  // an even newer turn arrived meanwhile
     const resource = intake?.enabled && intake.verify_record ? state?.resource : verifiedVoiceResource(session);
     const result = await runDeploymentTurn(deployment, bot, input, principal, resource, "relay", trace, session.id,
-      session.language ?? undefined, controller.signal);
+      session.language ?? undefined, controller.signal, step => {
+        current.looked ??= step.tools.length > 0;
+        looked(current.looked);
+      });
     controller.signal.throwIfAborted();
     if (!findVoiceSession(session.id) || (principal && !appSessionRepo.findValid(getDb(), principal.sessionId, principal.appId))) {
       return void res.status(401).json({ error: "The app session ended.", code: "AUTH_REQUIRED" });
@@ -257,6 +307,8 @@ router.post("/internal/voice/:sessionId/:action", async (req, res) => {
     else providerError(res, error);
   } finally {
     settle();
+    looked(false);
+    writing.abort();  // answered: lines nobody will hear
     if (voiceTurns.get(session.id) === current) voiceTurns.delete(session.id);
   }
 });
@@ -443,7 +495,7 @@ function validMessages(input: unknown): input is BotChatMessage[] {
 function runDeploymentTurn(
   deployment: Deployment, bot: Bot, input: BotChatMessage[], principal: SessionPrincipal | null,
   resourceId: string | undefined, source: "browser" | "client" | "relay", trace: ActivityTrace, voiceSessionId?: string, language?: string,
-  signal?: AbortSignal,
+  signal?: AbortSignal, onStep?: ChatAgentOptions["onStep"],
 ) {
   const history = input.map(({ from, message }) => ({ from, to: from === "user" ? "bot" : "user", message }));
   const { settings, appPermissions, policy, accessInstruction } = trace.measure(
@@ -452,8 +504,10 @@ function runDeploymentTurn(
   const voice = source === "relay";
   return runObservedAgentTurn(history, principal?.sub ?? "", {
     id: bot.id, name: bot.name, allowedProviderIds: bot.allowed_provider_ids, appPermissions,
-    rules: bot.rules, persona: bot.persona, limits: bot.limits, toolPolicy: policy,
-    behaviour: settings.behaviour, language, signal,
+    rules: bot.rules, persona: bot.persona, toolPolicy: policy,
+    // A caller can't wait a minute for a stalled model: each step gets VOICE_STEP_MS, then one more try.
+    limits: voice ? { ...bot.limits, timeout_ms: Math.min(bot.limits.timeout_ms ?? VOICE_STEP_MS, VOICE_STEP_MS) } : bot.limits,
+    retryStalled: voice, behaviour: settings.behaviour, language, signal, onStep,
     accessInstruction: voice ? accessInstruction + " Respond in short, plain-text sentences for a live voice call." : accessInstruction,
     knowledge: retrieveAgentKnowledge(getDb(), settings, history.at(-1)!.message, Boolean(principal), trace),
     session: principal ? { appId: principal.appId, sub: principal.sub, email: principal.email } : undefined,

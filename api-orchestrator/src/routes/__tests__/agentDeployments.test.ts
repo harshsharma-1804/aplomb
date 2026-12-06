@@ -412,6 +412,81 @@ describe("Agent deployments", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it("fills a slow call answer only for a lookup, with lines the agent writes, and retries a stalled model", async () => {
+    clearCalls();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ sdp: "v=0", type: "answer" })));
+    try {
+      const session = (await request(`${restaurantId}/voice`, {
+        body: { type: "offer", sdp: "v=0\r\nvalid-offer" }, headers: { Origin: origin },
+      })).json();
+      const path = `internal/voice/${session.session_id}`;
+      const headers = { Authorization: `Bearer ${process.env.ORCH_RELAY_TOKEN}` };
+      const holding = async (stage: string) => (await request(`${path}/holding`, { body: { stage }, headers })).json();
+      const said = (message: string) => ({ messages: [{ from: "user", to: "bot", message }] });
+      expect(await holding("first")).toEqual({ say: false, adaptive: false, message: null });
+
+      // A lookup: the call fills the wait; the agent's model writes the later lines about the question meanwhile.
+      let started!: () => void;
+      let waiting = new Promise<void>(resolve => { started = resolve; });
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      mocks.chat.mockImplementationOnce(async () => {
+        started();
+        await new Promise(resolve => setTimeout(resolve, 30));
+        return { content: null, tool_calls: [{ id: "call", name: "bookings_availability", args: {} }] };
+      }).mockImplementationOnce(async (_provider, messages, _tools, _timeout, observation) => {
+        expect(observation?.purpose).toBe("holding_lines");
+        expect(messages.at(-1)?.content).toContain("Caller: Is the terrace free on Friday?");
+        return { content: '{"still": "Still on it, looking at Friday for the terrace.", "long": "Sorry for the wait, nearly there."}', tool_calls: [] };
+      }).mockImplementationOnce(async () => {
+        await released;  // the answer is still being written while the call asks for its lines
+        return { content: "Agent reply", tool_calls: [] };
+      });
+      let turn = request(`${path}/turn`, { body: said("Is the terrace free on Friday?"), headers });
+      await waiting;
+      expect(await holding("first")).toEqual({ say: true, adaptive: true, message: null });
+      expect(await holding("still")).toEqual({ message: "Still on it, looking at Friday for the terrace." });
+      expect(await holding("long")).toEqual({ message: "Sorry for the wait, nearly there." });
+      release();
+      expect((await turn).json().message).toBe("Agent reply");
+
+      // The next lookup's lines are asked not to repeat what was already said on the call.
+      waiting = new Promise<void>(resolve => { started = resolve; });
+      mocks.chat.mockImplementationOnce(async () => {
+        started();
+        await new Promise(resolve => setTimeout(resolve, 30));
+        return { content: null, tool_calls: [{ id: "call", name: "bookings_availability", args: {} }] };
+      }).mockImplementationOnce(async (_provider, messages) => {
+        expect(messages.at(-1)?.content).toContain("Still on it, looking at Friday for the terrace.");
+        return { content: "not JSON", tool_calls: [] };
+      });
+      turn = request(`${path}/turn`, { body: said("And Saturday?"), headers });
+      await waiting;
+      expect(await holding("first")).toMatchObject({ say: true, adaptive: true });
+      await turn;
+
+      // A direct answer ("give me a second"): no holding line.
+      waiting = new Promise<void>(resolve => { started = resolve; });
+      mocks.chat.mockImplementationOnce(async () => {
+        started();
+        await new Promise(resolve => setTimeout(resolve, 30));
+        return { content: "Take your time.", tool_calls: [] };
+      });
+      turn = request(`${path}/turn`, { body: said("Give me a second"), headers });
+      await waiting;
+      expect(await holding("first")).toEqual({ say: false, adaptive: true, message: null });
+      expect((await turn).json().message).toBe("Take your time.");
+
+      // A stalled model step is cut short and asked again once.
+      const calls = mocks.chat.mock.calls.length;
+      mocks.chat.mockRejectedValueOnce(Object.assign(new Error("LLM request timed out"), { code: "AI_PROVIDER_ERROR", timedOut: true }));
+      const retried = await request(`${path}/turn`, { body: said("Opening hours?"), headers });
+      expect(retried.json().message).toBe("Agent reply");
+      expect(mocks.chat.mock.calls.length - calls).toBe(2);
+      expect(mocks.chat.mock.calls.at(-1)?.[3]).toBeLessThanOrEqual(18_000);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("saves localized openings and routes voice recognition and synthesis independently", async () => {
     const db = getDb();
     const settings = agentRegistryRepo.settings(db, restaurantBotId);

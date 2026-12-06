@@ -228,7 +228,7 @@
 }
 .pw-launcher:hover { border-color: var(--brand-hi); }
 
-/* ── Voice mode: the widget sets data-call on the root while a call runs ─────────────────────────── */
+/* ── Voice mode: the widget sets data-call on the root while a call runs (and "ready" before a voice-only call) ── */
 .pw-mode, .pw-orb { display: none; }
 [data-call] .pw-day, [data-call] .pw-messages,
 [data-call] .pw-new, [data-call] .pw-input, [data-call] .pw-send { display: none; }
@@ -306,6 +306,17 @@
   box-shadow: 0 10px 24px color-mix(in srgb, var(--accent) 40%, transparent);
 }
 [data-call] .pw-voice::before { width: 18px; height: 18px; border-radius: 5px; background: #fff; }
+/* Voice-only deployments open here before the call (data-call="ready"): the orb waits and the button starts the call. */
+[data-call="ready"] .pw-voice::before {
+  width: 18px;
+  height: 16px;
+  border-radius: 0;
+  background:
+    linear-gradient(currentColor 0 0) 0 50% / 3px 6px no-repeat,
+    linear-gradient(currentColor 0 0) 5px 50% / 3px 12px no-repeat,
+    linear-gradient(currentColor 0 0) 10px 50% / 3px 16px no-repeat,
+    linear-gradient(currentColor 0 0) 15px 50% / 3px 8px no-repeat;
+}
 
 button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 

@@ -86,6 +86,7 @@ export interface VoiceSettings {
     firstAfterMs: number;
     stillAfterMs: number;
     apologyEveryMs: number;
+    style?: "adaptive" | "fixed";
     phrases: Record<"first" | "still" | "apology", Record<string, string>>;
   };
   idle: { enabled: boolean; afterMs: number; checkIns: number; endCall: boolean };

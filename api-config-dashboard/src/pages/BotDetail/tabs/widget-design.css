@@ -1,19 +1,26 @@
+/* One fixed height for the editor, whichever tab is open, so the window doesn't change size: the code fills its pane
+   and the preview takes all the height it can. */
 .widget-editor-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
   gap: 18px;
+  height: clamp(480px, calc(100dvh - 260px), 760px);
 }
 .widget-editor-pane {
-  display: grid;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
 }
+.widget-editor-pane > * { flex: none; }
 .widget-editor-code {
+  flex: 1 1 0 !important;
   width: 100%;
-  height: 435px;
+  min-height: 160px;
   padding: 12px;
-  resize: vertical;
+  resize: none;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--field);
@@ -30,10 +37,11 @@
   gap: 10px;
 }
 .widget-preview-stage {
-  display: grid;
-  justify-items: center;
-  align-content: start;
+  flex: 1 1 0 !important;
+  display: flex;
+  justify-content: center;
   min-width: 0;
+  min-height: 0;
   padding: 10px;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -42,7 +50,7 @@
 .widget-preview-frame {
   display: block;
   width: 100%;
-  height: 413px;
+  height: 100%;
   border: 0;
   border-radius: 8px;
   background: #eaf0f7;
@@ -51,7 +59,9 @@
   max-width: 320px;
 }
 @media (max-width: 760px) {
-  .widget-editor-grid { grid-template-columns: minmax(0, 1fr); }
-  .widget-editor-code { height: 300px; }
-  .widget-preview-frame { height: 410px; }
+  .widget-editor-grid { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .widget-editor-pane { overflow: visible; }
+  .widget-editor-code { flex: none !important; height: 300px; }
+  .widget-preview-stage { flex: none !important; height: 560px; }
 }
+.widget-template-picker { width: auto; min-width: 210px; }

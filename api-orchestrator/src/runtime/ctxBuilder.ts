@@ -6,6 +6,7 @@ import { endpointRepo } from "../db/repos/endpointRepo.js";
 import { resolveEnvVars } from "./router.js";
 import { applyTransform } from "./transform.js";
 import { callUpstream } from "./upstream.js";
+import { scriptTemplates } from "../creatives/templates.js";
 import type { NormalisedPrincipal } from "../auth/oidcValidate.js";
 
 export interface HandlerResponse {
@@ -37,6 +38,9 @@ export interface EndpointContext {
     warn: (message: string, data?: Record<string, unknown>) => void;
     error: (message: string, data?: Record<string, unknown>) => void;
   };
+  /** Creatives templates by code name: render("welcome", { name }) -> { subject, html, text } for an email template,
+   * { html, css } for a widget design. */
+  templates: ReturnType<typeof scriptTemplates>;
 }
 
 export function buildContext(
@@ -143,5 +147,6 @@ export function buildContext(
       warn:  (message, data) => { console.warn(`[script:warn] ${message}`, data ?? ""); scriptLogs.push({ level: "warn", message, data, ts: new Date().toISOString() }); },
       error: (message, data) => { console.error(`[script:error] ${message}`, data ?? ""); scriptLogs.push({ level: "error", message, data, ts: new Date().toISOString() }); },
     },
+    templates: scriptTemplates(),
   };
 }

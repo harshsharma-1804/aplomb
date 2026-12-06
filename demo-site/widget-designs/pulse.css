@@ -248,7 +248,8 @@
   letter-spacing: .18em;
   text-transform: uppercase;
 }
-[data-call] .pw-orb { display: grid; place-items: center; height: 250px; }
+/* The orb takes the room that's left (up to 250px), so the call fits panels of any height. */
+[data-call] .pw-orb { display: grid; place-items: center; flex: 1 1 250px; height: auto; min-height: 150px; max-height: 250px; }
 .pw-orb-core {
   position: relative;
   width: 150px;
@@ -285,7 +286,7 @@
 [data-call] .pw-captions {
   display: grid;
   gap: 6px;
-  min-height: 92px;
+  min-height: 64px;
   padding: 4px 26px 16px;
   text-align: center;
   font-size: 21px;
@@ -317,6 +318,33 @@
     linear-gradient(currentColor 0 0) 10px 50% / 3px 16px no-repeat,
     linear-gradient(currentColor 0 0) 15px 50% / 3px 8px no-repeat;
 }
+
+/* Push-to-talk: "Hold to talk" is the big button above the end-call button, with the Space bar hint under its
+   label; the switch that turns push-to-talk on and off is a small link below them. */
+[data-call] .pw-composer { display: flex; flex-direction: column; align-items: center; }
+[data-call] .pw-call { display: contents; }
+[data-call] .pw-bar { order: 2; }
+.pw-hold {
+  order: 1;
+  display: grid;
+  place-items: center;
+  gap: 1px;
+  width: min(100%, 260px);
+  min-height: 62px;
+  padding: 10px 20px;
+  border-radius: 20px;
+  font-size: 16px;
+  cursor: pointer;
+  box-shadow: 0 12px 26px color-mix(in srgb, var(--accent) 36%, transparent);
+  transition: transform .12s, box-shadow .15s;
+}
+.pw-hold .talk-key { font-size: 12px; }
+.pw-hold:hover { transform: translateY(-1px); }
+.pw-hold:active, .pw-hold[aria-pressed="true"] {
+  transform: scale(.97);
+  box-shadow: 0 0 0 6px var(--brand-soft), 0 0 0 8px color-mix(in srgb, var(--accent) 40%, transparent), 0 6px 14px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.pw-ptt { order: 3; padding: 4px 10px; background: none; color: var(--brand); font-size: 12.5px; text-decoration: underline; text-underline-offset: 3px; }
 
 button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 

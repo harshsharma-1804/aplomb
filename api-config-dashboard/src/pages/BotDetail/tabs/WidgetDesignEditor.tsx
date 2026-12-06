@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { Code2, Monitor, Smartphone } from "lucide-react";
+import { BookmarkPlus, ExternalLink, Monitor, Smartphone } from "lucide-react";
 import { AGENT_ADMIN, type AgentDeployment, type WidgetDesign } from "../../../api/agents";
 import { api } from "../../../api/client";
-import { Btn, ErrorBanner, Field, Modal, Spinner, Tabs, Toggle } from "../../../components";
-import { WidgetPreview } from "./WidgetPreview";
+import { CREATIVES, type Creative } from "../../../api/creatives";
+import { useSession } from "../../../auth/SessionContext";
+import { NewCreative } from "../../Creatives/CreativesPage";
+import { Btn, Confirm, ErrorBanner, Field, Modal, Spinner, Tabs, Toggle } from "../../../components";
+import { WidgetPreview, useWidgetTestPage } from "./WidgetPreview";
 import "./deployment-editor.css";
 
 type Source = "appearance" | "html" | "css";
@@ -13,12 +16,22 @@ type Appearance = Pick<AgentDeployment, "widget_title" | "widget_subtitle" | "wi
 const appearanceOf = ({ widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand, welcome, color, placement }: AgentDeployment): Appearance =>
   ({ widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand, welcome, color, placement });
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// A design that sets its own color in its CSS, e.g. :root { --accent: #ff4b14; }. That wins over the deployment's
+// widget color, so the color field edits it there instead.
+const DESIGN_ACCENT = /(:root\s*\{[^}]*?--accent\s*:\s*)(#[0-9a-f]{3,8})\b/i;
+const fullHex = (color: string) => /^#[0-9a-f]{3}$/i.test(color) ? "#" + [...color.slice(1)].map(c => c + c).join("") : color.slice(0, 7);
 // Everything about how the website widget looks: its texts, color and position, and either the default layout or a
 // custom HTML and CSS design. Saving updates the deployment's existing embed.
 export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
   deployment: AgentDeployment; path: string; onClose: () => void; onPublished: (deployment: AgentDeployment) => void;
 }) {
+  const { can } = useSession();
   const [starter, setStarter] = useState<WidgetDesign>();
+  // Widget designs from Manage → Creatives, built-in and your own, to start this design from.
+  const [templates, setTemplates] = useState<Creative[]>([]);
+  const [replacing, setReplacing] = useState<WidgetDesign>();
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [savedTemplate, setSavedTemplate] = useState("");
   const [appearance, setAppearance] = useState(() => appearanceOf(deployment));
   const [custom, setCustom] = useState(Boolean(deployment.widget_design));
   // Choosing "Default widget" keeps the custom design on the deployment, so it comes back here when switching again.
@@ -38,8 +51,11 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
       setStarter(template);
       setDraft(existing => existing ?? template);
     }).catch(error => { if (current) setError(error.message); });
+    if (can("manage:creatives")) {
+      api.get<Creative[]>(`${CREATIVES}?kind=widget`, { quiet: true }).then(list => { if (current) setTemplates(list); }).catch(() => undefined);
+    }
     return () => { current = false; };
-  }, []);
+  }, [can]);
 
   useEffect(() => {
     if (!draft || !custom) return;
@@ -58,6 +74,13 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
 
   const design = custom ? validated?.design : null;
   const preview = useMemo(() => ({ ...deployment, ...appearance }), [deployment, appearance]);
+  const openTestPage = useWidgetTestPage(preview, design);
+  const designAccent = custom && draft ? draft.css.match(DESIGN_ACCENT)?.[2] : undefined;
+  const shownColor = fullHex(designAccent ?? appearance.color);
+  function setColor(color: string) {
+    update({ color });
+    if (designAccent && draft) setDraft({ ...draft, css: draft.css.replace(DESIGN_ACCENT, `$1${color}`) });
+  }
   const designReady = !custom || Boolean(validated && validated.source === draft);
 
   async function save() {
@@ -79,6 +102,17 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
     } finally { setBusy(false); }
+  }
+
+  // A template replaces the HTML and CSS here; ask first when they hold changes the template would lose.
+  function applyTemplate(id: string) {
+    const chosen = id === "starter" ? starter : templates.find(template => template.id === id)?.content as WidgetDesign | undefined;
+    if (!chosen || !draft) return;
+    const design = { html: chosen.html, css: chosen.css };
+    const shape = (value?: WidgetDesign | null) => value && { html: value.html, css: value.css };
+    const unchanged = [deployment.widget_design, deployment.saved_widget_design, starter, ...templates.map(template => template.content as WidgetDesign)]
+      .some(known => same(shape(known), shape(draft)));
+    if (unchanged) { setDraft(design); setSource("html"); } else setReplacing(design);
   }
 
   const sourceTabs = [{ key: "appearance", label: "Appearance" }, ...(custom ? [{ key: "html", label: "HTML" }, { key: "css", label: "CSS" }] : [])];
@@ -122,8 +156,8 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
             <div className="deployment-editor__pair">
               <label className="ui-field">
                 <span className="ui-label">Widget color</span>
-                <span className="deployment-editor__color"><input type="color" aria-label="Widget color" value={appearance.color}
-                  onChange={event => update({ color: event.target.value })} /><code>{appearance.color.toUpperCase()}</code></span>
+                <span className="deployment-editor__color"><input type="color" aria-label="Widget color" value={shownColor}
+                  onChange={event => setColor(event.target.value)} /><code>{shownColor.toUpperCase()}</code></span>
               </label>
               {!custom && <Field label="Widget theme">
                 <select className="ui-select" value={appearance.widget_theme ?? "dark"}
@@ -132,7 +166,9 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
                 </select>
               </Field>}
             </div>
-            <p className="ui-hint">{custom
+            <p className="ui-hint">{designAccent
+              ? "This design sets its own color in its CSS (--accent). Changing the color here changes it in the design."
+              : custom
               ? "The color is var(--accent) in your CSS. Set --accent in the design, or in your website’s CSS, to use another color."
               : "Your website’s CSS can restyle the widget too, e.g. .orchestrator-agent-widget { --accent: #0a7f6f; }"}</p>
             <div className="deployment-editor__state">
@@ -161,20 +197,31 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
         <section className="widget-editor-pane">
           <div className="widget-preview-head">
             <strong>Live preview</strong>
+            <div className="ui-row">
+              <Btn size="sm" variant="ghost" disabled={design === undefined} onClick={openTestPage}
+                title="Open a sample website in a new tab with this widget on it"><ExternalLink />Test page</Btn>
             <div className="ui-row" role="group" aria-label="Preview width">
               <Btn size="sm" variant={mobile ? "secondary" : "primary"} aria-pressed={!mobile} onClick={() => setMobile(false)}><Monitor />Desktop</Btn>
               <Btn size="sm" variant={mobile ? "primary" : "secondary"} aria-pressed={mobile} onClick={() => setMobile(true)}><Smartphone />Mobile</Btn>
+            </div>
             </div>
           </div>
           <div className="widget-preview-stage">
             <WidgetPreview key={custom ? "custom" : "default"} deployment={preview} design={design} mobile={mobile} />
           </div>
-          <p className="ui-hint">Try the layout with sample messages before saving. Expand it, or start a sample call from the voice button.</p>
+          <p className="ui-hint">Try the layout with sample messages before saving. Expand it, start a sample call from the voice button, or open the test page to see it on a sample website.</p>
         </section>
       </div>
       <div className="widget-editor-footer">
         <div className="ui-row">
-          {custom && <Btn variant="ghost" disabled={!starter || busy} onClick={() => { setDraft(starter); setSource("html"); }}><Code2 />Insert starter template</Btn>}
+          {custom && <select className="ui-select widget-template-picker" aria-label="Start from a template" value="" disabled={!draft || busy}
+            onChange={event => applyTemplate(event.target.value)}>
+            <option value="" disabled>Start from a template…</option>
+            {templates.length ? templates.map(template => <option key={template.id} value={template.id}>{template.name}{template.builtin ? "" : " (yours)"}</option>)
+              : <option value="starter">Starter</option>}
+          </select>}
+          {custom && can("manage:creatives") && <Btn variant="ghost" disabled={!draft || busy} onClick={() => setSavingTemplate(true)}><BookmarkPlus />Save as template</Btn>}
+          {savedTemplate && <span className="ui-hint">Saved to Creatives as “{savedTemplate}”.</span>}
         </div>
         <div className="ui-row">
           <Btn variant="secondary" disabled={busy} onClick={onClose}>Cancel</Btn>
@@ -182,5 +229,11 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
         </div>
       </div>
     </div>
+    {replacing && <Confirm message="Replace this design’s HTML and CSS with the template? Your changes here will be lost."
+      onConfirm={() => { setDraft({ html: replacing.html, css: replacing.css }); setSource("html"); setReplacing(undefined); }}
+      onCancel={() => setReplacing(undefined)} />}
+    {savingTemplate && draft && <NewCreative kind="widget" templates={templates} content={{ html: draft.html, css: draft.css }}
+      onClose={() => setSavingTemplate(false)}
+      onCreated={created => { setSavingTemplate(false); setTemplates(list => [...list, created]); setSavedTemplate(created.name); }} />}
   </Modal>;
 }

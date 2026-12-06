@@ -27,6 +27,7 @@ import { aiBotRepo } from "../db/repos/aiBotRepo.js";
 import { appRepo } from "../db/repos/appRepo.js";
 import { appSessionRepo, hashUa, resolveSessionConfig, type SessionPrincipal } from "../db/repos/appSessionRepo.js";
 import { agentWidget } from "../ai/agentWidget.js";
+import { WIDGET_TEST_PAGE } from "../ai/widgetTestPage.js";
 import { answerIntake, beginIntake, finishIntake, intakeOpening, intakeSession, intakeTexts, type AgentIntake } from "../ai/agentIntake.js";
 import { intakeVerificationArgs, intakeVerificationTool, mappedVerificationResult } from "../ai/intakeVerification.js";
 
@@ -184,6 +185,15 @@ router.get("/widget-preview.html", (_req, res) => {
 <body><div id="preview"></div><script defer src="./widget.js" data-container="preview" data-widget-preview></script></body></html>`);
 });
 
+// Customize widget's "Test page": a sample website with the widget floating on it, as it will look once embedded.
+// The console tab that opens it sends the design being edited (saved or not); conversations on it are samples.
+router.get("/widget-test.html", (_req, res) => {
+  res.type("html").set({
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "X-Frame-Options": "DENY",
+  }).send(WIDGET_TEST_PAGE);
+});
+
 // Relay is the media runtime. Each turn comes back through the gateway, where
 // the live session, entitlement, knowledge, and endpoint policies are checked.
 router.post("/internal/voice/:sessionId/timing/:turnId", (req, res) => {
@@ -260,10 +270,6 @@ router.post("/internal/voice/:sessionId/:action", async (req, res) => {
     await submitIntake(req, res, deployment, bot, intake, state, session.language ?? configuredLanguages(settings).default, "voice");
     return;
   }
-  if (intake?.enabled && (state?.status !== "complete" || (intake.verify_record && !intakeVerificationTool(intake, deployment.verifier_endpoint_id)))) {
-    return void res.status(409).json(intakeRequired);
-  }
-
   const input = req.body?.messages;
   const endValidation = trace.start("validation", "Conversation messages");
   if (!validMessages(input)) {
@@ -271,10 +277,14 @@ router.post("/internal/voice/:sessionId/:action", async (req, res) => {
     return void res.status(400).json({ error: "Invalid conversation messages." });
   }
   endValidation();
+  // Goodbye ends the call whatever else is going on, even when the caller's check has to be done again.
   const closing = closingMessage(settings, "voice", session.language ?? undefined, input.at(-1)!.message, input.at(-2));
   if (closing) {
     if (state) state.status = "ended";
     return void res.json({ message: closing, ended: true });
+  }
+  if (intake?.enabled && (state?.status !== "complete" || (intake.verify_record && !intakeVerificationTool(intake, deployment.verifier_endpoint_id)))) {
+    return void res.status(409).json(intakeRequired);
   }
   const previous = voiceTurns.get(session.id);
   const controller = new AbortController();

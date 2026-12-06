@@ -19,6 +19,7 @@ const PERMISSIONS: Record<string, Array<"admin" | "sub_admin" | "viewer">> = {
   "rollback":         ["admin"],
   "export:app":       ["admin"],
   "manage:providers": ["admin"],
+  "manage:creatives": ["admin", "sub_admin"],
   "manage:secrets":   ["admin"],
   "manage:users":     ["admin"],
 };

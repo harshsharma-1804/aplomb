@@ -68,7 +68,7 @@ Copy the generated widget script from **Deploy**, for example:
 
 Omit `data-container` for the floating launcher. In **Deploy → Customize widget → Appearance**, set the widget title, subtitle, launcher text, theme, color, position, and fallback greeting.
 
-The widget header has an **expand** button (turn it off under **Expand button**). It shows arrows pointing out, and in once expanded, drawn in the widget's text color. To use other icons, restyle or replace them with CSS: the icon is an `svg.expand-icon` inside the button, and `[data-expanded]` marks the expanded state, e.g. `.expand-icon { display: none; } [data-widget="expand"]::before { content: "⤢"; } [data-expanded] [data-widget="expand"]::before { content: "⤡"; }`. Expanded, the widget opens as a centered window over the dimmed page, from the floating and the inline widget alike. Chat fills the window. On a call the transcript of both sides fills the left half, one bubble per turn, and the right half holds only the voice button, its state and the call controls (mute, end call, push-to-talk when enabled). Escape, the button again, or a click outside the window brings it back. On small screens it fills the screen. While expanded, the widget element and a design's root carry `data-expanded`.
+The widget header has an **expand** button (turn it off under **Expand button**). It shows arrows pointing out, and in once expanded, drawn in the widget's text color. To use other icons, restyle or replace them with CSS: the icon is an `svg.expand-icon` inside the button, and `[data-expanded]` marks the expanded state, e.g. `.expand-icon { display: none; } [data-widget="expand"]::before { content: "⤢"; } [data-expanded] [data-widget="expand"]::before { content: "⤡"; }`. Expanded, the widget opens as a centered window over the dimmed page, from the floating and the inline widget alike. Chat fills the window. On a call the transcript of both sides fills the left half, one bubble per turn, and the right half holds only the voice button, its state and the call controls (mute, end call, push-to-talk when enabled). With push-to-talk on, the caller holds **Hold to talk** or the Space bar (anywhere on the page except in a text field) to speak; the button says so under its label, shows *Listening…* while held, and mute is put away because the microphone is only open while held. Designs can style the button's two lines as `.talk-label` and `.talk-key`, and the held state as `[aria-pressed="true"]`. Escape, the button again, or a click outside the window brings it back. On small screens it fills the screen. While expanded, the widget element and a design's root carry `data-expanded`.
 
 In chat, visitors can send another message while a reply is on its way, to correct or add to the question: the pending reply is dropped (the server stops that turn) and the agent answers the messages together.
 
@@ -100,9 +100,18 @@ The result includes the messages with the agent reply appended. Send recent hist
 ### Customize the embedded widget
 
 In **Agent Registry → Deploy**, open **Customize widget** on the deployment. Under **Appearance**, set **Layout** to
-**Custom design**, edit the starter HTML and CSS, use the desktop or mobile preview to try a sample conversation (expand it from its header, or start a sample call from the voice button to see voice mode), then
+**Custom design**, pick a design from **Start from a template…** (the built-in ones and your own from
+**Manage → Creatives**) and edit its HTML and CSS, use the desktop or mobile preview to try a sample conversation (expand it from its header, or start a sample call from the voice button to see voice mode), then
 select **Save widget**. The same embed code loads the design on the next page load. Setting **Layout** back to
-**Default widget** restores the built-in template.
+**Default widget** uses the built-in layout and keeps the custom design for switching back. **Save as template**
+keeps the design in Creatives to start other deployments from. A deployment keeps its own copy of the design, so
+later changes to the template don't change it. **Test page** opens a sample website in a new tab with the widget on
+it, as visitors will see it; it follows your edits while it stays open, and its replies and calls are samples. When
+a design sets its own color in its CSS (`:root { --accent: … }`), **Widget color** changes that value in the design.
+
+A custom design keeps one size whether it shows the chat or a call: the conversation, or the call captions, take the
+space and scroll. The panel is 640px tall (less on short screens); set `--widget-panel-height` in the design, for
+example `:root { --widget-panel-height: 560px; }`, to change it.
 
 Keep the `launcher`, `panel`, `messages`, and `composer` slots and arrange them with HTML. The
 `messages` and `composer` slots belong inside the panel. Optional slots such as `input`, `send`,
@@ -126,6 +135,34 @@ the page, and its CSS applies only inside the widget: every selector is scoped t
 mean the widget itself (so `:root { --accent: #0a7f6f; }` sets the design's color), and `@keyframes` names are made
 unique. Images and fonts must be `data:` URLs; `@import` and files from other sites are refused, and scripts are
 never run. Orchestrator handles the conversation and access controls.
+
+### Creatives: widget designs and email templates
+
+**Manage → Creatives** keeps reusable HTML and CSS templates, for administrators and sub-administrators. There are
+two kinds:
+
+- **Widget designs**, in the Customize widget format above. Pick one in Customize widget to start a deployment's
+  design from it.
+- **Emails**, with a subject, HTML, CSS and an optional plain-text version (made from the HTML when empty). The CSS
+  is added to the email's `<head>`. Scripts, forms, frames and `javascript:` links are refused.
+
+Built-in templates (Starter, Pulse and Concierge designs; Sign-in code, Verify email, Welcome and Notice emails) are
+read-only; **Duplicate** one to make your own. Each template has a **code name** (the built-in Welcome email is `welcome`).
+
+Templates use placeholders: `{{ name }}` puts in a value, HTML-escaped; `{{{ name }}}` puts in trusted HTML as it is;
+`{{ user.first_name }}` reads a nested value. A missing value is left empty. The editor previews an email with sample
+values for each placeholder.
+
+Endpoint scripts render a template by its code name with `ctx.templates.render`:
+
+```js
+const email = ctx.templates.render("welcome", { app_name: "Aplomb", name: "Asha", action_url: "https://example.com", action_text: "Get started" });
+// email.subject, email.html (a complete HTML document) and email.text: send them with any email service.
+```
+
+For a widget design it returns `{ html, css }` with the placeholders filled in. An unknown code name throws an
+error with code `TEMPLATE_NOT_FOUND`. Emails in Creatives are a library: Aplomb's own sign-in and verification
+emails don't use them yet.
 
 ## Enable live browser voice
 

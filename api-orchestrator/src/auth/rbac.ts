@@ -27,6 +27,7 @@ const PERMISSIONS: Record<string, UserRole[]> = {
   "rollback":              ["admin"],
   "export:app":            ["admin"],
   "manage:providers":      ["admin"],
+  "manage:creatives":      ["admin", "sub_admin"],
   "manage:secrets":        ["admin"],
   "manage:users":          ["admin"],
 };

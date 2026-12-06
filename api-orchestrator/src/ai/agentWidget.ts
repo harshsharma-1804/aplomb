@@ -5,7 +5,10 @@ export const agentWidget = String.raw`
 (() => {
   "use strict";
   const script = document.currentScript;
-  const preview = script?.hasAttribute("data-widget-preview") && window.parent !== window;
+  // Preview mode is driven by the console: from the page around it (Customize widget's preview frame) or from the
+  // console tab that opened it (the test page, /widget-test.html).
+  const controller = window.parent !== window ? window.parent : window.opener;
+  const preview = Boolean(script?.hasAttribute("data-widget-preview") && controller);
   const deployment = script?.dataset.deployment;
   if (!preview && (!deployment || !/^ad_[\w-]+$/.test(deployment))) return;
   const base = preview ? null : new URL("./" + deployment + "/", script.src);
@@ -126,6 +129,11 @@ export const agentWidget = String.raw`
     ".shell:not(.inline){pointer-events:none}.shell:not(.inline) :is(.panel,.launcher){pointer-events:auto}",
     // A floating design's panel stays on screen; the design's own CSS can change this.
     ":where(.shell:not(.inline)) :where(.widget-root) .panel{max-height:calc(100dvh - 40px)}",
+    // A custom design keeps one size whatever it shows (chat, a call, a long caption): the conversation, or
+    // on a call the captions, take the space and scroll. A design can set --widget-panel-height to change the size.
+    ":where(.shell.custom-layout:not(.expanded)) .panel{display:flex;flex-direction:column;height:min(var(--widget-panel-height,640px),calc(100dvh - 96px))}",
+    ":where(.shell.custom-layout:not(.expanded)) .panel > .messages{flex:1 1 0;height:auto;min-height:0;max-height:none}",
+    ":where(.shell.custom-layout:not(.expanded)) :where([data-call]) .panel > .voice-captions{flex:1 1 0;min-height:0;overflow-y:auto}",
     ".left{left:20px;right:auto;justify-items:start}.inline{position:static;width:100%}.widget-root{display:flow-root}",
     "button,a,input{font:inherit}button{cursor:pointer;border:1px solid #c6cede;border-radius:8px;padding:7px 10px;background:#fff;color:inherit}button:disabled{cursor:wait;opacity:.6}",
     ".launcher,.send{background:var(--accent);color:#fff;border-color:transparent}.launcher{padding:11px 17px;box-shadow:0 4px 16px #1113}",
@@ -149,6 +157,12 @@ export const agentWidget = String.raw`
     ".mute-call{position:relative;flex:none;width:40px;height:40px;padding:0;border:0;border-radius:50%;display:grid;place-items:center;background-color:color-mix(in srgb,currentColor 10%,transparent);color:inherit;cursor:pointer}",
     ".mute-call::before{content:'';width:8px;height:13px;margin-top:-5px;border-radius:4px;background:currentColor}",
     ".mute-call::after{content:'';position:absolute;left:50%;top:50%;width:14px;height:10px;transform:translate(-50%,-25%);border:2px solid currentColor;border-top:0;border-radius:0 0 8px 8px;box-sizing:border-box}",
+    // Hold to talk: no text selection or long-press menu while it's held, and a hint for the Space bar under its label
+    // (put away on touch screens, where there's no keyboard to hold).
+    ":where(.hold-talk){touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}",
+    ":where(.hold-talk) :where(.talk-label,.talk-key){display:block;pointer-events:none}",
+    ":where(.hold-talk) :where(.talk-key){font-size:.78em;font-weight:500;opacity:.78}",
+    "@media (hover:none) and (pointer:coarse){:where(.hold-talk:not([aria-pressed=true])) :where(.talk-key){display:none}}",
     ".mute-call[aria-pressed=true]{background-color:var(--accent);color:var(--on-accent,#fff);background-image:linear-gradient(45deg,transparent calc(50% - 1px),currentColor calc(50% - 1px),currentColor calc(50% + 1px),transparent calc(50% + 1px));background-size:24px 24px;background-position:center;background-repeat:no-repeat}",
     ".shell.expanded{position:fixed;inset:0;width:auto;max-width:none;display:block;padding:0;background:rgba(12,16,28,.5);pointer-events:auto}",
     ":where(.shell).expanded .launcher{display:none}",
@@ -296,6 +310,8 @@ export const agentWidget = String.raw`
   toggleTalk.hidden = true;
   const holdTalk = button("Hold to talk", voiceActions);
   holdTalk.hidden = true;
+  holdTalk.classList.add("hold-talk");
+  holdTalk.setAttribute("aria-keyshortcuts", "Space");
   const callHint = make("p", "Uses your microphone. Headphones work best.", talkArea, "call-hint");
   make("footer", "Powered by Aplomb", panel, "widget-footer");
   for (const [tab, area, mode] of [[chatTab, chatArea, "chat"], [talkTab, talkArea, "talk"]]) {
@@ -387,9 +403,10 @@ export const agentWidget = String.raw`
       if (!form.contains(node)) form.append(node);
     }
     if (!panel.contains(mute)) voice.before(mute);
-    for (const [node, fallback] of [[close,"Close"], [send,"Send"], [playVoice,"Play voice audio"], [holdTalk,"Hold to talk"], [reset,"New conversation"]]) {
+    for (const [node, fallback] of [[close,"Close"], [send,"Send"], [playVoice,"Play voice audio"], [reset,"New conversation"]]) {
       node.textContent = label(node, fallback);
     }
+    drawHoldTalk();
     input.placeholder = label(input, "Type a message");
     input.setAttribute("aria-label", input.placeholder);
     launcher.textContent = launcherText();
@@ -549,7 +566,8 @@ export const agentWidget = String.raw`
         : callFeedback || "Tap to talk to " + title.textContent;
       callHint.hidden = Boolean(liveCall);
     }
-    mute.hidden = customLayout && !liveCall;
+    // With push-to-talk the microphone is only open while "Hold to talk" is held, so there's nothing to mute.
+    mute.hidden = (customLayout && !liveCall) || Boolean(liveCall && pushToTalk);
     mute.disabled = !liveCall?.stream && !liveCall?.sample;
     mute.title = liveCall?.muted ? "Unmute microphone" : "Mute microphone";
     mute.setAttribute("aria-label", mute.title);
@@ -561,7 +579,7 @@ export const agentWidget = String.raw`
     toggleTalk.setAttribute("aria-pressed", String(pushToTalk));
     toggleTalk.textContent = pushToTalk ? "Disable push-to-talk" : label(toggleTalk, "Enable push-to-talk");
     holdTalk.hidden = !liveCall || !pushToTalk;
-    holdTalk.disabled = !liveCall?.stream;
+    holdTalk.disabled = !liveCall?.stream && !liveCall?.sample;
     reset.disabled = busy || Boolean(liveCall);
     reset.hidden = !customLayout && !history.length && !intakeMessages.length;
     login.hidden = !settings?.login_url || authenticated;
@@ -790,11 +808,34 @@ export const agentWidget = String.raw`
   };
 
   function mic(open) {
-    if (!liveCall?.stream) return;
+    if (!liveCall) return;
     const enabled = open && !liveCall.muted;
-    for (const track of liveCall.stream.getAudioTracks()) track.enabled = enabled;
+    for (const track of liveCall.stream?.getAudioTracks() ?? []) track.enabled = enabled;
     holdTalk.setAttribute("aria-pressed", String(enabled && pushToTalk));
+    drawHoldTalk();
   }
+  // "Hold to talk", with what to do next under it: hold the Space bar, or, while held, let go when done.
+  function drawHoldTalk() {
+    const held = holdTalk.getAttribute("aria-pressed") === "true";
+    const main = make("span", held ? "Listening…" : label(holdTalk, "Hold to talk"), null, "talk-label");
+    const hint = make("span", held ? "Let go when you’re done" : "or hold the Space bar", null, "talk-key");
+    holdTalk.replaceChildren(main, hint);
+  }
+  drawHoldTalk();
+  // With push-to-talk on, holding the Space bar anywhere on the page works like holding the button, except while
+  // typing in a text field. It doesn't scroll the page or press whichever button has focus.
+  function spaceToTalk(event) {
+    if (event.code !== "Space" || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!liveCall || !pushToTalk || holdTalk.hidden || holdTalk.disabled) return;
+    const target = event.composedPath?.()[0] ?? event.target;
+    if (target instanceof Element && target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return;
+    event.preventDefault();
+    if (event.type === "keyup") mic(false);
+    else if (!event.repeat) mic(true);
+  }
+  document.addEventListener("keydown", spaceToTalk, true);
+  document.addEventListener("keyup", spaceToTalk, true);
+  window.addEventListener("blur", () => { if (liveCall && pushToTalk) mic(false); });
   mute.onclick = () => {
     if (!liveCall) return;
     liveCall.muted = !liveCall.muted;
@@ -803,6 +844,7 @@ export const agentWidget = String.raw`
   };
   toggleTalk.onclick = () => {
     pushToTalk = !pushToTalk;
+    if (pushToTalk && liveCall) liveCall.muted = false;  // mute is put away: holding the button must open the microphone
     mic(!pushToTalk);
     updateControls();
   };
@@ -813,11 +855,11 @@ export const agentWidget = String.raw`
   holdTalk.onpointerup = holdTalk.onpointercancel = holdTalk.onlostpointercapture = holdTalk.onblur = () => {
     if (pushToTalk) mic(false);
   };
-  holdTalk.onkeydown = event => {
-    if (event.key === " " || event.key === "Enter") { event.preventDefault(); mic(true); }
+  holdTalk.onkeydown = event => {  // the Space bar is handled for the whole page above
+    if (event.key === "Enter") { event.preventDefault(); if (!event.repeat) mic(true); }
   };
   holdTalk.onkeyup = event => {
-    if (event.key === " " || event.key === "Enter") { event.preventDefault(); mic(false); }
+    if (event.key === "Enter") { event.preventDefault(); mic(false); }
   };
 
   function stopVoice(message) {
@@ -826,6 +868,7 @@ export const agentWidget = String.raw`
     liveCall = undefined;
     pushToTalk = false;
     holdTalk.setAttribute("aria-pressed", "false");
+    drawHoldTalk();
     clearTimeout(call.timer);
     clearTimeout(call.slowTimer);
     captionsShown = false;
@@ -902,7 +945,7 @@ export const agentWidget = String.raw`
     transcriptLines = [];
     transcript.replaceChildren();
     callerCaption.textContent = agentCaption.textContent = "";
-    pushToTalk = false;
+    pushToTalk = settings.push_to_talk === "required";
     updateControls();
     const steps = [
       [0, { event: "starting" }],
@@ -995,27 +1038,37 @@ export const agentWidget = String.raw`
   window.addEventListener("pagehide", () => stopVoice());
   if (preview) {
     const origin = location.origin;
+    let previewDesign = null;
     window.addEventListener("message", event => {
-      if (event.source !== window.parent || event.origin !== origin || event.data?.type !== "orchestrator-widget-preview") return;
+      if (event.source !== controller || event.origin !== origin || event.data?.type !== "orchestrator-widget-preview") return;
       const { design, name, chat, voice: voiceEnabled, color, welcome, placement, widget_title, widget_subtitle, widget_launcher_text, widget_theme,
-        widget_expand } = event.data;
+        widget_expand, push_to_talk } = event.data;
       if (design !== null && (typeof design?.html !== "string" || typeof design.css !== "string")) return;
+      const first = !settings, previousWelcome = settings?.welcome;
       if (!settings && design) history = [
         { from: "user", to: "bot", message: "What can you help me with?" },
         { from: "bot", to: "user", message: "I can answer questions and help you get started." },
       ];
       if (!settings || (mode === "chat" && !chat) || (mode === "talk" && !voiceEnabled)) mode = chat ? "chat" : "talk";
       settings = { chat, voice: voiceEnabled, color, placement, welcome: welcome || "Hi! How can I help?", access: "public", name,
-        widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand };
+        widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand,
+        push_to_talk: ["optional", "required"].includes(push_to_talk) ? push_to_talk : "off" };
       authenticated = true;
       applyAppearance();
       show("");
       updateControls();
-      draw();
-      if (design) renderDesign(design);
-      else close.hidden = launcher.hidden = true;
+      // The console sends every edit (each step of the color picker, each key in the CSS). Redraw only what changed:
+      // the messages when the greeting does, the layout when its HTML does, and otherwise just the styles, so the
+      // preview changes smoothly instead of flickering.
+      if (first || settings.welcome !== previousWelcome) draw();
+      if (design) {
+        if (design.html !== previewDesign?.html) renderDesign(design);
+        else if (design.css !== previewDesign.css) designStyle.textContent = scopeCss(design.css, thisWidget);
+        previewDesign = design;
+      }
+      else close.hidden = launcher.hidden = Boolean(mount);  // the test page floats it like a website would
     });
-    window.parent.postMessage({ type: "orchestrator-widget-preview-ready" }, origin);
+    controller.postMessage({ type: "orchestrator-widget-preview-ready" }, origin);
   } else void initialize();
 })();
 `;

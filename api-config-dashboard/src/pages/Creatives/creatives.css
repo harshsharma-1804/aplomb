@@ -1,0 +1,25 @@
+.creatives-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.creatives-search { max-width: 280px; }
+.creatives-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.creative-card { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.creative-card__open { all: unset; cursor: pointer; display: flex; gap: 12px; padding: 16px; align-items: flex-start; flex: 1; }
+.creative-card__open:hover { background: var(--surface-hover, rgba(127, 127, 127, .06)); }
+.creative-card__open:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.creative-card__icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; flex: none;
+  background: rgba(79, 70, 229, .12); color: #4f46e5; }
+.creative-card__icon[data-kind="email"] { background: rgba(14, 159, 110, .12); color: #0e9f6e; }
+.creative-card__icon svg { width: 19px; height: 19px; }
+.creative-card__text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.creative-card__text .ui-muted { font-size: 12.5px; line-height: 1.45; }
+.creative-card__foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 8px 16px;
+  border-top: 1px solid var(--border); flex-wrap: wrap; }
+.creative-card__foot code { font-size: 11.5px; opacity: .75; }
+.creative-meta { display: grid; grid-template-columns: 1fr 1fr 2fr; gap: 12px; }
+@media (max-width: 900px) { .creative-meta { grid-template-columns: 1fr; } }
+.creative-readonly { padding: 10px 14px; border-radius: 10px; background: rgba(79, 70, 229, .08); display: flex; align-items: center;
+  justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+.creative-samples { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px 12px; }
+.creative-email-subject { font-size: 13px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--field); }
+.creative-email-frame { flex: 1 1 0 !important; width: 100%; min-height: 320px; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+.creative-code { white-space: pre-wrap; font-size: 12px; padding: 12px; border-radius: 8px; background: var(--field); border: 1px solid var(--border); margin: 0; }
+.creative-subject-input { margin-bottom: 10px; }

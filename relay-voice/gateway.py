@@ -282,10 +282,16 @@ class GatewayBrain(FrameProcessor):
         ending = False
         try:
             response = await self.client.post(self.path, json={"messages": messages, "media": media})
-            if response.status_code == 409 and response.json().get("code") == "TURN_SUPERSEDED":
+            code = response.json().get("code") if response.status_code == 409 else None
+            if code == "TURN_SUPERSEDED":
                 # The caller went on talking: their newer turn, which includes this one, is being answered.
                 return
-            if response.status_code == 409:
+            if code in {"INTAKE_REQUIRED", "INTAKE_EXPIRED"}:
+                # The caller's check isn't valid any more (it expired, or the service restarted): this call can't
+                # go on, so say so and hang up instead of answering every turn with a wait.
+                reply = "Sorry, I need to check your details again. Please start a new call."
+                ending = True
+            elif response.status_code == 409:
                 reply = "I’m still working on your previous request. Give me a moment."
             elif response.status_code in {401, 404, 429}:
                 reply = "This voice session is no longer available."

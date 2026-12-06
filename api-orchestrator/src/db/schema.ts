@@ -472,6 +472,18 @@ export const ai_businesses = sqliteTable("ai_businesses", {
   name: text("name").notNull().unique(),
 });
 
+// Creatives: reusable HTML and CSS templates (widget designs, emails). Built-in ones live in code (creatives/bundled.ts).
+export const creative_templates = sqliteTable("creative_templates", {
+  id: text("id").primaryKey(),
+  kind: text("kind").notNull(),  // "widget" | "email"
+  name: text("name").notNull(),
+  slug: text("slug").notNull().unique(),  // how scripts refer to it: ctx.templates.render("welcome", ...)
+  description: text("description").notNull().default(""),
+  content: text("content").notNull(),  // JSON: widget {html, css}; email {subject, html, css, text}
+  created_at: text("created_at").notNull(),
+  updated_at: text("updated_at").notNull(),
+});
+
 export const ai_agent_settings = sqliteTable("ai_agent_settings", {
   agent_id: text("agent_id").primaryKey().references(() => ai_bots.id, { onDelete: "cascade" }),
   business_id: text("business_id").references(() => ai_businesses.id, { onDelete: "restrict" }),

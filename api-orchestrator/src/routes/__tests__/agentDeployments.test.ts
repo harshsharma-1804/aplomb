@@ -33,6 +33,7 @@ import { normalizeVoice } from "../../ai/agentVoiceSettings.js";
 import { clearTranslations } from "../../ai/autoTranslate.js";
 import { retrieveAgentKnowledge } from "../../ai/agentKnowledge.js";
 import registryRouter from "../admin/agentRegistry.routes.js";
+import creativesRouter from "../admin/creatives.routes.js";
 import { logGatewayRequest, loggedFetch } from "../../logging/capture.js";
 import loggingRouter from "../admin/logging.routes.js";
 import activityRouter from "../admin/activity.routes.js";
@@ -241,6 +242,7 @@ beforeAll(async () => {
   appServer.use("/__ai/agents", router);
   appServer.use("/__ai", aiChatRouter);
   appServer.use("/__config/admin/agents", registryRouter);
+  appServer.use("/__config/admin/creatives", creativesRouter);
   appServer.use("/__config/admin/ai", aiAdminRouter);
   appServer.use("/__config/apps", appsRouter);
   appServer.use("/__config/admin/activity", activityRouter);
@@ -1447,6 +1449,44 @@ describe("Agent deployments", () => {
     const kept = await request(`${endpoint}/widget-design`, { method: "PUT", body: { design: null, keep: edited }, headers: admin });
     expect(kept.json().saved_widget_design.css).toContain(".extra");
     expect((await getConfig()).json().widget_design).toBeNull();
+  });
+
+  it("keeps Creatives templates: built-in and your own, rendered for scripts by code name", async () => {
+    const path = "/__config/admin/creatives";
+    const admin = { "X-Test-Role": "admin" };
+    expect((await request(path)).status).toBe(401);
+    expect((await request(path, { headers: { "X-Test-Role": "viewer" } })).status).toBe(403);
+    const list = (await request(path, { headers: admin })).json();
+    expect(list.map((t: { slug: string }) => t.slug)).toEqual(expect.arrayContaining(["pulse", "concierge", "starter", "sign-in-code", "welcome"]));
+    expect((await request(`${path}?kind=widget`, { headers: admin })).json().every((t: { kind: string }) => t.kind === "widget")).toBe(true);
+    const welcome = (await request(`${path}/builtin:welcome`, { headers: admin })).json();
+    expect(welcome).toMatchObject({ builtin: true, kind: "email", placeholders: expect.arrayContaining(["name", "action_url"]) });
+    expect((await request(`${path}/builtin:welcome`, { method: "PUT", body: welcome, headers: admin })).status).toBe(403);
+    expect((await request(path, { method: "POST", body: { ...welcome, slug: "welcome" }, headers: admin })).status).toBe(400);
+
+    const content = { subject: "Order {{order}} shipped", html: "<p>Hi {{name}}, order {{order}} is on its way.</p>", css: "", text: "" };
+    const created = await request(path, { method: "POST", body: { kind: "email", name: "Shipped", slug: "order-shipped", content }, headers: admin });
+    expect(created.status).toBe(201);
+    expect(created.json()).toMatchObject({ builtin: false, slug: "order-shipped", placeholders: ["order", "name"] });
+    expect((await request(path, { method: "POST", body: { kind: "email", name: "Again", slug: "order-shipped", content }, headers: admin })).status).toBe(409);
+    expect((await request(path, { method: "POST", body: { kind: "email", name: "Bad", slug: "bad", content: { ...content, html: "<script>x</script>" } },
+      headers: admin })).status).toBe(400);
+    const id = created.json().id;
+    const updated = await request(`${path}/${id}`, { method: "PUT", body: { name: "Order shipped", slug: "order-shipped", content: { ...content, css: "p{margin:0}" } }, headers: admin });
+    expect(updated.json()).toMatchObject({ name: "Order shipped", content: { css: "p{margin:0}" } });
+
+    // Endpoint scripts render it by its code name.
+    const { scriptTemplates } = await import("../../creatives/templates.js");
+    const email = scriptTemplates().render("order-shipped", { name: "Asha", order: "A-17" });
+    expect(email).toMatchObject({ subject: "Order A-17 shipped", text: "Hi Asha, order A-17 is on its way." });
+    expect(email.html).toContain("<style>p{margin:0}</style>");
+    expect(scriptTemplates().render("pulse")).toHaveProperty("css");
+    expect(() => scriptTemplates().render("nope")).toThrow("No template");
+
+    const preview = await request(`${path}/render`, { method: "POST", body: { content, values: { name: "<b>", order: 1 } }, headers: admin });
+    expect(preview.json().html).toContain("Hi &#60;b&#62;");
+    expect((await request(`${path}/${id}`, { method: "DELETE", headers: admin })).status).toBe(204);
+    expect((await request(`${path}/${id}`, { headers: admin })).status).toBe(404);
   });
 
   it("summarizes workspace traffic and actionable alerts within existing dashboard permissions", async () => {

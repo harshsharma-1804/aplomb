@@ -149,6 +149,23 @@
 .aw-tools button:empty { display: none; }
 .aw-voice::before { content: "🎙 "; }
 .aw-reset { margin-inline-start: auto; }
+/* Hold to talk: a full-width button above the other call tools, with the Space bar hint under its label */
+.aw-tools .aw-hold {
+  order: -1;
+  flex-basis: 100%;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform .12s, box-shadow .15s, background .15s;
+}
+.aw-tools .aw-hold:hover:not(:disabled) { background: var(--deep); color: #fff; }
+.aw-tools .aw-hold .talk-key { font-size: 12px; }
+.aw-tools .aw-hold:active, .aw-tools .aw-hold[aria-pressed="true"] { transform: scale(.98); background: var(--deep); box-shadow: 0 0 0 4px var(--tint); }
 
 .aw-foot { padding: 0 16px 12px; font-size: 11px; color: #94a0b4; text-align: center; }
 

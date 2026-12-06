@@ -21,10 +21,11 @@ export function WidgetPreview({ deployment, design, mobile = false }: {
 
   useEffect(() => {
     if (!ready || design === undefined) return;
-    const { name, chat, voice, color, welcome, placement, widget_title, widget_subtitle, widget_launcher_text, widget_theme } = deployment;
+    const { name, chat, voice, color, welcome, placement, widget_title, widget_subtitle, widget_launcher_text, widget_theme,
+      widget_expand } = deployment;
     frame.current?.contentWindow?.postMessage({
       type: "orchestrator-widget-preview", design, name, chat, voice, color, welcome, placement,
-      widget_title, widget_subtitle, widget_launcher_text, widget_theme,
+      widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand: widget_expand !== false,
     }, window.location.origin);
   }, [deployment, design, ready]);
 

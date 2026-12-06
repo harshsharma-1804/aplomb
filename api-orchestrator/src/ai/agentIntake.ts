@@ -1,5 +1,21 @@
 import { createHash, randomBytes } from "node:crypto";
 import { languageCode, localizedText, type LocalizedText } from "./agentVoiceSettings.js";
+import { autoTranslation } from "./autoTranslate.js";
+
+/** Built-in intake lines (English, with a Hindi version); other languages get them translated (autoTranslate.ts). */
+const BUILT_IN = {
+  unreadable: ["I couldn’t read that answer.", "मैं आपका जवाब समझ नहीं पाई।"],
+  failed: ["I couldn’t verify your details. Contact support or start a new conversation.", "आपकी पुष्टि नहीं हो सकी। सहायता टीम से संपर्क करें या नई बातचीत शुरू करें।"],
+  retry: ["Those details didn’t match. Let’s try again.", "ये जानकारी मेल नहीं खाती। फिर से कोशिश करें।"],
+  handoff: ["How can I help you today?", "आज मैं आपकी कैसे मदद कर सकती हूँ?"],
+  verified: ["Thank you. You’re verified.", "धन्यवाद। आपकी पुष्टि हो गई है।"],
+} as const;
+
+/** Every text intake may say, in the default language: translated together when a visitor picks another language. */
+export function intakeTexts(intake: AgentIntake, fallback: string) {
+  return [intake.intro, intake.retry, intake.failure, intake.handoff, ...intake.questions.map(question => question.prompt)]
+    .map(phrases => phrases?.[fallback] ?? "").concat(Object.values(BUILT_IN).map(([english]) => english)).filter(Boolean);
+}
 
 export interface IntakeQuestion {
   id: string;
@@ -215,7 +231,10 @@ export async function answerIntake(state: IntakeSession, intake: AgentIntake, an
   pieces = false) {
   const done = () => ({ session_id: state.id, status: state.status });
   if (state.status !== "pending") return { ...done(), message: "" };
-  const say = (english: string, hindi: string) => language.split("-")[0] === "hi" ? hindi : english;
+  const say = (line: keyof typeof BUILT_IN) => {
+    const [english, hindi] = BUILT_IN[line];
+    return language.split("-")[0] === "hi" ? hindi : autoTranslation(english, language) ?? english;
+  };
   const prompt = () => localizedText(intake.questions[state.index]?.prompt, language, fallback);
   const question = intake.questions[state.index]!;
   // On a call, a number read out in groups can arrive in pieces when the caller pauses: a piece with too few digits
@@ -231,7 +250,7 @@ export async function answerIntake(state: IntakeSession, intake: AgentIntake, an
     }
   }
   state.partial = undefined;
-  if (value === undefined) return { ...done(), message: say("I couldn’t read that answer. ", "मैं आपका जवाब समझ नहीं पाई। ") + prompt() };
+  if (value === undefined) return { ...done(), message: `${say("unreadable")} ${prompt()}` };
   const mapped = intake.verification ? intake.verification.inputs.some(input => input.question_id === question.id) : question.kind !== "text";
   if (intake.verify_record && mapped) state.answers.set(question.id, value);
   state.index++;
@@ -244,15 +263,15 @@ export async function answerIntake(state: IntakeSession, intake: AgentIntake, an
       if (++state.failures >= intake.max_attempts) {
         state.status = "ended";
         return { ...done(), message: localizedText(intake.failure, language, fallback)
-          || say("I couldn’t verify your details. Contact support or start a new conversation.", "आपकी पुष्टि नहीं हो सकी। सहायता टीम से संपर्क करें या नई बातचीत शुरू करें।") };
+          || say("failed") };
       }
       state.index = 0;
       const retry = localizedText(intake.retry, language, fallback)
-        || say("Those details didn’t match. Let’s try again.", "ये जानकारी मेल नहीं खाती। फिर से कोशिश करें।");
+        || say("retry");
       return { ...done(), message: [retry, prompt()].filter(Boolean).join(" ") };
     }
   }
   state.status = "complete";
-  const handoff = localizedText(intake.handoff, language, fallback) || say("How can I help you today?", "आज मैं आपकी कैसे मदद कर सकती हूँ?");
-  return { ...done(), message: (intake.verify_record ? say("Thank you. You’re verified. ", "धन्यवाद। आपकी पुष्टि हो गई है। ") : "") + handoff };
+  const handoff = localizedText(intake.handoff, language, fallback) || say("handoff");
+  return { ...done(), message: (intake.verify_record ? `${say("verified")} ` : "") + handoff };
 }

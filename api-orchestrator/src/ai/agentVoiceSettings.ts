@@ -1,4 +1,5 @@
 import { parseEndingPhrases, type ConversationEnding } from "./conversationEnding.js";
+import { autoTranslation } from "./autoTranslate.js";
 
 export type LanguageSettings = { options: string[]; default: string };
 export type LocalizedText = Record<string, string>;
@@ -113,8 +114,12 @@ function parseEnding(input: unknown): ConversationEnding {
   };
 }
 
+/** A text in `language`: its own translation, else the automatic one (autoTranslate.ts), else the `fallback` language's. */
 export function localizedText(phrases: LocalizedText | undefined, language: string, fallback?: string) {
-  return phrases?.[language] || phrases?.[language.split("-")[0]!] || (fallback ? phrases?.[fallback] : undefined) || "";
+  const own = phrases?.[language] || phrases?.[language.split("-")[0]!];
+  if (own) return own;
+  const source = fallback ? phrases?.[fallback] : undefined;
+  return (source && autoTranslation(source, language)) || source || "";
 }
 
 export function configuredLanguages(settings: { languages?: LanguageSettings; voice: VoiceSettings | LegacyVoice | null }): LanguageSettings {

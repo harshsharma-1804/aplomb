@@ -43,6 +43,7 @@ export interface DeploymentSettings {
   widget_subtitle?: string;
   widget_launcher_text?: string;
   widget_theme?: "dark" | "light" | "auto";
+  widget_expand?: boolean;  // the expand button that opens the widget as a centered window (on unless false)
   verifier_endpoint_id: string | null;
   challenge_endpoint_id: string | null;
   widget_design?: WidgetDesign | null;
@@ -199,8 +200,8 @@ export const agentRegistryRepo = {
       const filter = and(eq(ai_agent_deployments.agent_id, agentId), eq(ai_agent_deployments.id, id));
       const current = tx.select().from(ai_agent_deployments).where(filter).get();
       if (!current) return undefined;
-      const { widget_design, widget_title, widget_subtitle, widget_launcher_text, widget_theme } = parseDeployment(current);
-      const settings = JSON.stringify({ widget_title, widget_subtitle, widget_launcher_text, widget_theme, ...input, widget_design });
+      const { widget_design, widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand } = parseDeployment(current);
+      const settings = JSON.stringify({ widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand, ...input, widget_design });
       const row = tx.update(ai_agent_deployments).set({ settings }).where(filter).returning().get()!;
       tx.delete(ai_deployment_grants).where(eq(ai_deployment_grants.deployment_id, id)).run();
       return parseDeployment(row);

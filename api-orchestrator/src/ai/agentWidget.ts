@@ -138,6 +138,54 @@ export const agentWidget = String.raw`
     ".status{margin:0;padding:0 12px;color:#46546d}.status:empty{display:none}.link{color:#2249a6}",
   ].join(""), anyWidget));
   sheet(scopeCss(${JSON.stringify(defaultWidgetStyles)}, anyWidget));
+  // Expanded: the widget opens as a centered window over the page. The shell is the dimmed backdrop; the panel is
+  // centered on it. Chat keeps its usual column; on a call the transcript takes the left half and only the voice
+  // button and call controls the right. Kept at low specificity so a design's [data-expanded] rules win.
+  sheet(scopeCss([
+    ":where(.shell:not(.expanded)) .voice-transcript{display:none}",
+    ".expand-widget{border:0;background:transparent;color:inherit;border-radius:999px;width:30px;height:30px;padding:0;display:grid;place-items:center}",
+    ".expand-icon{display:block;width:16px;height:16px;flex:none;pointer-events:none}",
+    // The runtime's mute button for designs without a mute slot: a microphone, struck through while muted.
+    ".mute-call{position:relative;flex:none;width:40px;height:40px;padding:0;border:0;border-radius:50%;display:grid;place-items:center;background-color:color-mix(in srgb,currentColor 10%,transparent);color:inherit;cursor:pointer}",
+    ".mute-call::before{content:'';width:8px;height:13px;margin-top:-5px;border-radius:4px;background:currentColor}",
+    ".mute-call::after{content:'';position:absolute;left:50%;top:50%;width:14px;height:10px;transform:translate(-50%,-25%);border:2px solid currentColor;border-top:0;border-radius:0 0 8px 8px;box-sizing:border-box}",
+    ".mute-call[aria-pressed=true]{background-color:var(--accent);color:var(--on-accent,#fff);background-image:linear-gradient(45deg,transparent calc(50% - 1px),currentColor calc(50% - 1px),currentColor calc(50% + 1px),transparent calc(50% + 1px));background-size:24px 24px;background-position:center;background-repeat:no-repeat}",
+    ".shell.expanded{position:fixed;inset:0;width:auto;max-width:none;display:block;padding:0;background:rgba(12,16,28,.5);pointer-events:auto}",
+    ":where(.shell).expanded .launcher{display:none}",
+    ":where(.shell).expanded .panel{position:fixed;inset:0;margin:auto;width:min(980px,calc(100vw - 48px));height:min(680px,calc(100dvh - 48px));max-width:none;max-height:none;display:flex;flex-direction:column}",
+    ":where(.shell).expanded .panel.standard{max-height:none;border-radius:20px}",
+    // The call transcript: one bubble per turn, at reading size whatever size the design gives live captions.
+    ":where(.shell).expanded .voice-captions > :is(.caller-caption,.agent-caption){display:none}",
+    ":where(.shell).expanded .voice-transcript{display:flex;flex-direction:column;gap:10px;text-align:start}",
+    ":where(.shell).expanded .voice-transcript p{margin:0;max-width:85%;padding:10px 14px;border-radius:16px;font-size:15px;line-height:1.45;font-weight:400;letter-spacing:normal;text-transform:none;white-space:pre-wrap;overflow-wrap:anywhere}",
+    ":where(.shell).expanded .voice-transcript .agent-line{align-self:flex-start;background:color-mix(in srgb,currentColor 8%,transparent)}",
+    ":where(.shell).expanded .voice-transcript .caller-line{align-self:flex-end;background:var(--accent);color:var(--on-accent,#fff)}",
+    ":where(.shell).expanded .voice-transcript:empty::before{content:'The conversation appears here once the call starts.';font-size:14px;opacity:.7}",
+    // Default layout: the transcript sits absolutely in the left half, so the voice controls keep their usual column.
+    ":where(.shell).expanded .standard .chat-area{flex:1 1 0;min-height:0}",
+    ":where(.shell).expanded .standard .talk-area{position:relative;display:flex;flex-direction:column;justify-content:center;align-items:center;flex:1 1 0;min-height:0;padding:0;padding-inline-start:50%;gap:14px}",
+    ":where(.shell).expanded .standard .talk-area > :not(.voice-orb){width:100%}",
+    ":where(.shell).expanded .standard .talk-area > .voice-captions{position:absolute;inset-block:0;inset-inline-start:0;width:50%;max-height:none;margin:0;padding:18px;overflow:auto;border-inline-end:1px solid var(--widget-line);background:var(--widget-surface)}",
+    // Custom layouts: the conversation fills the window.
+    ":where(.shell.custom-layout).expanded .panel > .messages{flex:1 1 0;height:auto;min-height:0;max-height:none}",
+    // On a call the transcript is the left half. The header is put away (its expand and close buttons stay in the
+    // corner), so the right half holds only the voice button, its state and the call controls, centered.
+    ":where(.shell.custom-layout).expanded :where([data-call]) .panel{flex-wrap:wrap;justify-content:center;align-content:stretch}",
+    ":where(.shell.custom-layout).expanded :where([data-call]) .panel > *{width:50%;flex-shrink:0}",
+    ":where(.shell.custom-layout).expanded :where([data-call]) .panel > :where(:has([data-widget=title])){position:absolute;inset-block-start:0;inset-inline-end:0;width:50%;margin:0;visibility:hidden;z-index:1}",
+    ":where(.shell.custom-layout).expanded :where([data-call]) .panel > :where(:has([data-widget=title])) :where([data-widget=close],[data-widget=expand]){visibility:visible}",
+    ":where(.shell.custom-layout).expanded :where([data-call]) .panel > .voice-captions{display:block;order:-1;flex:0 0 100%;max-height:none;margin:0;padding:18px;overflow:auto;border-inline-end:1px solid color-mix(in srgb,currentColor 12%,transparent)}",
+    "@media (max-width:640px){" + [
+      ":where(.shell).expanded .panel{width:100vw;height:100dvh;border-radius:0}",
+      ":where(.shell).expanded .panel.standard{border-radius:0}",
+      ":where(.shell).expanded .standard .talk-area{padding-inline-start:0;padding-block-start:24px}",
+      ":where(.shell).expanded .standard .talk-area > .voice-captions{position:static;order:1;flex:1 1 0;min-height:0;width:100%}",
+      ":where(.shell.custom-layout).expanded :where([data-call]) .panel{flex-wrap:nowrap;justify-content:flex-start}",
+      ":where(.shell.custom-layout).expanded :where([data-call]) .panel > *{width:auto}",
+      ":where(.shell.custom-layout).expanded :where([data-call]) .panel > :where(:has([data-widget=title])){position:static;width:auto;visibility:visible}",
+      ":where(.shell.custom-layout).expanded :where([data-call]) .panel > .voice-captions{order:1;flex:1 1 0;min-height:0;border:0}",
+    ].join("") + "}",
+  ].join(""), anyWidget));
   // The deployment's color and position, also with zero specificity: a design's CSS or the site's wins over them.
   const settingsStyle = sheet("");
   const designStyle = sheet("");
@@ -160,11 +208,15 @@ export const agentWidget = String.raw`
   modeSwitch.setAttribute("aria-label", "Conversation mode");
   const chatTab = button("Chat", modeSwitch);
   const talkTab = button("Talk", modeSwitch);
+  const expandButton = button("", headerActions);
+  expandButton.className = "expand-widget";
+  expandButton.hidden = true;
   const close = button("×", headerActions);
   close.className = "close-widget";
   close.setAttribute("aria-label", "Close");
   close.hidden = inline;
   const body = make("div", "", panel, "widget-body");
+  // Shown beside the conversation when the widget is expanded.
   const status = make("p", "Loading assistant…", body, "status");
   status.setAttribute("role", "status");
   const access = make("div", "", body, "controls access-controls");
@@ -192,12 +244,11 @@ export const agentWidget = String.raw`
   const sendCode = button("Send code", verification);
   const confirmCode = button("Verify", verification);
   confirmCode.type = "submit";
+  // No language picker: the agent asks which language to continue in, and the answer is kept here.
+  // (A design's old "language" slot stays empty.)
   const languageRow = make("div", "", body, "controls language-row");
   languageRow.hidden = true;
-  make("span", "Language", languageRow);
-  const language = make("select", "", languageRow);
-  language.setAttribute("aria-label", "Language");
-  language.style.cssText = "min-width: 0; flex: 1";
+  let chosenLanguage = "";
   const chatArea = make("div", "", body, "chat-area");
   chatArea.hidden = true;
   const messages = make("div", "", chatArea, "messages");
@@ -228,6 +279,13 @@ export const agentWidget = String.raw`
   captions.setAttribute("aria-label", "Live captions");
   const callerCaption = make("p", "", captions, "caller-caption");
   const agentCaption = make("p", "", captions, "agent-caption");
+  // The whole call, both sides in order: shown instead of the latest captions when the widget is expanded.
+  const transcript = make("div", "", captions, "voice-transcript");
+  transcript.setAttribute("role", "log");
+  transcript.setAttribute("aria-label", "Call transcript");
+  let transcriptLines = [];
+  let transcriptTurn = false;  // the agent started a new turn: its next caption starts a new line
+  let captionsShown = false;
   const voiceActions = make("div", "", talkArea, "controls voice-actions");
   voiceActions.hidden = true;
   const mute = button("Mute", voiceActions);
@@ -239,7 +297,7 @@ export const agentWidget = String.raw`
   const holdTalk = button("Hold to talk", voiceActions);
   holdTalk.hidden = true;
   const callHint = make("p", "Uses your microphone. Headphones work best.", talkArea, "call-hint");
-  make("footer", "Powered by Orchestrator", panel, "widget-footer");
+  make("footer", "Powered by Aplomb", panel, "widget-footer");
   for (const [tab, area, mode] of [[chatTab, chatArea, "chat"], [talkTab, talkArea, "talk"]]) {
     tab.id = scope + "-" + mode + "-tab";
     tab.setAttribute("role", "tab");
@@ -254,14 +312,16 @@ export const agentWidget = String.raw`
   launcher.setAttribute("aria-expanded", String(!panel.hidden));
 
   const designNodes = {
-    panel, composer: form, launcher, title, close, messages, status, captions, access, verification, language: languageRow,
-    input, send, voice, "play-voice": playVoice, "push-to-talk": toggleTalk, "hold-to-talk": holdTalk, reset,
+    panel, composer: form, launcher, title, close, expand: expandButton, messages, status, captions, access, verification, language: languageRow,
+    input, send, voice, "play-voice": playVoice, "push-to-talk": toggleTalk, "hold-to-talk": holdTalk, reset, mute,
   };
   const allowedTags = new Set(${JSON.stringify([...widgetTags])});
   const allowedAttrs = new Set(${JSON.stringify([...widgetAttributes])});
   // A custom design's HTML goes in this root, inside the widget, in the page itself.
   const designRoot = make("div", "", null, "widget-root");
   let customLayout = false;
+  let designExpand = false;
+  let designMute = false;
   const fallbackLauncher = () => settings?.widget_launcher_text || (settings?.voice && !settings?.chat ? "Talk to us" : "Chat with us");
   const label = (node, fallback) => node.dataset.widgetLabel || fallback;
 
@@ -285,6 +345,9 @@ export const agentWidget = String.raw`
     voice.removeAttribute("aria-label");
     delete voice.dataset.live;
     close.classList.remove("close-widget");
+    // Without an expand slot in the design, the runtime's expand button keeps its own icon.
+    designExpand = placeholders.has("expand");
+    expandButton.classList.toggle("expand-widget", !designExpand);
     close.removeAttribute("aria-label");
     launcher.classList.remove("standard-launcher");
     reset.classList.remove("reset-chat");
@@ -311,12 +374,17 @@ export const agentWidget = String.raw`
       fallbackHeader.append(close);
       if (!panel.contains(fallbackHeader)) panel.prepend(fallbackHeader);
     }
+    if (!panel.contains(expandButton)) close.before(expandButton);
+    // Without a mute slot, the runtime puts its mute button beside the voice button during a call.
+    designMute = placeholders.has("mute");
+    mute.classList.toggle("mute-call", !designMute);
     for (const node of [status, access, verification, languageRow]) {
       if (!panel.contains(node)) form.before(node);
     }
     for (const node of [input, send, voice, playVoice, toggleTalk, holdTalk, reset]) {
       if (!form.contains(node)) form.append(node);
     }
+    if (!panel.contains(mute)) voice.before(mute);
     for (const [node, fallback] of [[close,"Close"], [send,"Send"], [playVoice,"Play voice audio"], [holdTalk,"Hold to talk"], [reset,"New conversation"]]) {
       node.textContent = label(node, fallback);
     }
@@ -328,7 +396,6 @@ export const agentWidget = String.raw`
     designStyle.textContent = scopeCss(design.css, thisWidget);
     designRoot.replaceChildren(template.content);
     if (designRoot.parentNode !== shell) shell.replaceChildren(designRoot);
-    updateLanguages();
     draw();
     updateControls();
   }
@@ -342,12 +409,12 @@ export const agentWidget = String.raw`
   let intakeMessages = [];
   let conversationEnded = false;
   let busy = false;
+  let chatTurn = null;  // the chat reply on its way, if any (see sendChat)
   let liveCall;
   let pushToTalk = false;
   let mode = "chat";
   let loadingConfig = false;
   let callFeedback = "";
-  const selectedLanguages = {};
   let popup;
   let state;
   let lastReplyResource = null;
@@ -356,11 +423,84 @@ export const agentWidget = String.raw`
   // Custom designs style voice mode from their root (.widget-root): data-call="connecting|listening|thinking|speaking" while a call runs.
   // The widget element carries it too, for the site's own CSS.
   const markCall = stage => {
+    if (stage === "speaking" && host.dataset.call !== "speaking") transcriptTurn = true;
     for (const node of [host, designRoot]) {
       if (liveCall && stage) node.dataset.call = stage;
       else if (!liveCall) delete node.dataset.call;
     }
+    syncCaptions();
   };
+  // Expanded: the widget and the design's root carry data-expanded while it's open as a centered window.
+  let expanded = false;
+  let pageOverflow = null;
+  function syncCaptions() {
+    captions.hidden = !captionsShown && !(expanded && (Boolean(liveCall) || !customLayout));
+  }
+  function addTranscript(from, text) {
+    const last = transcriptLines.at(-1);
+    if (last?.from === from && !(from === "agent" && transcriptTurn)) last.text = (last.text + " " + text).trim().slice(-4000);
+    else transcriptLines.push({ from, text });
+    if (from === "agent") transcriptTurn = false;
+    transcriptLines = transcriptLines.slice(-80);
+    transcript.replaceChildren(...transcriptLines.map(line => make("p", line.text, null, line.from + "-line")));
+    captions.scrollTop = captions.scrollHeight;
+  }
+  // The expand and collapse icons: arrows out and in, drawn in the widget's text color. Sites and designs restyle or
+  // replace them with CSS (the svg has class expand-icon; the widget and design root carry data-expanded).
+  const expandIconPaths = ["M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7", "M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"];
+  function expandIcon() {
+    const svgNs = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNs, "svg");
+    for (const [name, value] of [["viewBox", "0 0 24 24"], ["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "2"],
+      ["stroke-linecap", "round"], ["stroke-linejoin", "round"], ["aria-hidden", "true"], ["class", "expand-icon"]]) svg.setAttribute(name, value);
+    const path = document.createElementNS(svgNs, "path");
+    path.setAttribute("d", expandIconPaths[expanded ? 1 : 0]);
+    svg.append(path);
+    return svg;
+  }
+  function updateExpand() {
+    expandButton.hidden = !settings || settings.widget_expand === false;
+    expandButton.setAttribute("aria-pressed", String(expanded));
+    expandButton.title = expanded ? "Collapse" : label(expandButton, "Expand");
+    expandButton.setAttribute("aria-label", expandButton.title);
+    if (expandButton.dataset.icon !== String(expanded)) {
+      expandButton.dataset.icon = String(expanded);
+      expandButton.replaceChildren(expandIcon());
+    }
+  }
+  function setExpanded(next) {
+    if (next === expanded || (next && expandButton.hidden)) return;
+    expanded = next;
+    if (next) {
+      if (mount) host.style.minHeight = host.offsetHeight + "px";
+      panel.hidden = false;
+      launcher.setAttribute("aria-expanded", "true");
+      panel.setAttribute("role", "dialog");
+      panel.setAttribute("aria-modal", "true");
+      if (!preview) {
+        pageOverflow = document.documentElement.style.overflow;
+        document.documentElement.style.overflow = "hidden";
+      }
+    } else {
+      host.style.removeProperty("min-height");
+      panel.removeAttribute("role");
+      panel.removeAttribute("aria-modal");
+      if (pageOverflow !== null) {
+        document.documentElement.style.overflow = pageOverflow;
+        pageOverflow = null;
+      }
+    }
+    shell.classList.toggle("expanded", expanded);
+    for (const node of [host, designRoot]) node.toggleAttribute("data-expanded", expanded);
+    syncCaptions();
+    updateExpand();
+    messages.scrollTop = messages.scrollHeight;
+  }
+  expandButton.onclick = () => setExpanded(!expanded);
+  shell.addEventListener("click", event => { if (expanded && !panel.contains(event.target)) setExpanded(false); });
+  document.addEventListener("keydown", event => {
+    if (expanded && event.key === "Escape") { setExpanded(false); expandButton.focus(); }
+  });
   const supportsVoice = () => typeof RTCPeerConnection !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia);
   function updateVoiceButton() {
     if (customLayout) {
@@ -379,15 +519,15 @@ export const agentWidget = String.raw`
     }
   };
   const updateControls = () => {
+    shell.dataset.mode = customLayout ? "custom" : mode;
     const ready = !!settings && (settings.access !== "session" || authenticated);
     const voiceAvailable = !!settings?.voice && (preview || (customLayout
       ? typeof RTCPeerConnection !== "undefined" : supportsVoice()));
-    const voiceLanguageReady = !settings?.voice_languages?.length || settings.voice_languages.includes(language.value);
     input.hidden = send.hidden = !settings?.chat;
     const intakeUnavailable = settings?.intake && settings.intake_ready === false;
-    input.disabled = send.disabled = busy || !ready || intakeUnavailable || intake?.status === "ended" || conversationEnded;
+    input.disabled = send.disabled = (busy && !chatTurn) || !ready || intakeUnavailable || intake?.status === "ended" || conversationEnded;
     voice.hidden = !settings?.voice || (customLayout && !voiceAvailable);
-    voice.disabled = !liveCall && (busy || !ready || !voiceLanguageReady || !voiceAvailable || intakeUnavailable);
+    voice.disabled = !liveCall && (busy || !ready || !voiceAvailable || intakeUnavailable);
     if (!customLayout) {
       modeSwitch.hidden = !(settings?.chat && settings?.voice);
       chatArea.hidden = !settings?.chat || mode !== "chat";
@@ -397,19 +537,20 @@ export const agentWidget = String.raw`
         tab.tabIndex = active ? 0 : -1;
       }
       voiceActions.hidden = !liveCall;
-      mute.disabled = !liveCall?.stream;
-      mute.textContent = liveCall?.muted ? "Unmute" : "Mute";
-      mute.setAttribute("aria-label", liveCall?.muted ? "Unmute microphone" : "Mute microphone");
-      mute.setAttribute("aria-pressed", String(Boolean(liveCall?.muted)));
       callStatus.textContent = !voiceAvailable ? "Microphone access requires a supported browser and a secure page."
         : !ready ? "Sign in to start a call."
         : intakeUnavailable ? "Record verification is currently unavailable."
-        : !voiceLanguageReady ? "Choose a language to start a call."
         : callFeedback || "Tap to talk to " + title.textContent;
       callHint.hidden = Boolean(liveCall);
     }
+    mute.hidden = customLayout && !liveCall;
+    mute.disabled = !liveCall?.stream && !liveCall?.sample;
+    mute.title = liveCall?.muted ? "Unmute microphone" : "Mute microphone";
+    mute.setAttribute("aria-label", mute.title);
+    mute.setAttribute("aria-pressed", String(Boolean(liveCall?.muted)));
+    mute.textContent = customLayout && !designMute ? "" : liveCall?.muted ? "Unmute" : label(mute, "Mute");
     updateVoiceButton();
-    language.disabled = busy || Boolean(liveCall);
+    updateExpand();
     toggleTalk.hidden = !liveCall || settings?.push_to_talk !== "optional";
     toggleTalk.setAttribute("aria-pressed", String(pushToTalk));
     toggleTalk.textContent = pushToTalk ? "Disable push-to-talk" : label(toggleTalk, "Enable push-to-talk");
@@ -426,7 +567,7 @@ export const agentWidget = String.raw`
   };
   const draw = () => {
     messages.replaceChildren();
-    const opening = settings?.openings?.[language.value] ?? (settings?.welcome ? [settings.welcome] : []);
+    const opening = settings?.opening ?? (settings?.welcome ? [settings.welcome] : []);
     for (const line of opening) make("p", line, messages);
     for (const { from, message } of intakeMessages) make("p", message, messages, from);
     for (const { from, message } of history) make("p", message, messages, from);
@@ -435,6 +576,7 @@ export const agentWidget = String.raw`
   const resetHistory = () => {
     history = [];
     conversationEnded = false;
+    chosenLanguage = "";  // a new conversation is asked again
     intake = undefined;
     intakeMessages = [];
     input.value = "";
@@ -442,14 +584,14 @@ export const agentWidget = String.raw`
     verification.hidden = true;
     draw();
   };
-  const request = async (path, body, method = body ? "POST" : "GET") => {
+  const request = async (path, body, method = body ? "POST" : "GET", signal) => {
     if (preview) return { messages: [...(body?.messages ?? []), { from: "bot", to: "user", message: "This is a sample reply. Your published widget uses the agent’s responses." }] };
     const headers = {};
     if (body) headers["Content-Type"] = "application/json";
     if (authToken) headers.Authorization = "Bearer " + authToken;
     if (verificationToken) headers["X-Agent-Verification"] = verificationToken;
     const response = await fetch(new URL(path, base), {
-      credentials: "include", method, headers,
+      credentials: "include", method, headers, signal,
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     const result = response.status === 204 ? {} : await response.json();
@@ -470,43 +612,11 @@ export const agentWidget = String.raw`
     }
     return result;
   };
-  function updateLanguages() {
-    const voiceMode = customLayout ? !settings.chat : mode === "talk";
-    const previous = customLayout ? language.value : selectedLanguages[mode];
-    const codes = voiceMode ? settings.voice_languages : settings.languages;
-    language.replaceChildren();
-    languageRow.hidden = !Array.isArray(codes) || codes.length < 2;
-    if (!Array.isArray(codes) || !codes.length) return;
-    let names;
-    try { names = new Intl.DisplayNames([navigator.language || "en"], { type: "language" }); } catch {}
-    if (voiceMode && !settings.default_voice_language && codes.length > 1) {
-      const planned = make("option", "Choose a language", language);
-      planned.value = "";
-    }
-    for (const code of codes) {
-      const option = make("option", names?.of(code) || code, language);
-      option.value = code;
-    }
-    const preferred = voiceMode ? settings.default_voice_language : settings.default_language;
-    if (codes.includes(previous)) language.value = previous;
-    else if (codes.includes(preferred)) language.value = preferred;
-  }
-  language.onchange = () => {
-    if (!customLayout) selectedLanguages[mode] = language.value;
-    draw();
-    if (customLayout) {
-      show(settings?.voice && !settings.voice_languages?.includes(language.value)
-        ? "Choose a voice-enabled language to start a call." : "");
-    } else callFeedback = "";
-    updateControls();
-  };
-
   function selectMode(next, focus = false) {
     if (mode !== next) {
       stopVoice();
       callFeedback = "";
       mode = next;
-      updateLanguages();
       updateControls();
       if (mode === "chat") draw();
     }
@@ -550,7 +660,6 @@ export const agentWidget = String.raw`
     try {
       settings = await request("config");
       mode = settings.chat ? "chat" : "talk";
-      updateLanguages();
       applyAppearance();
       if (settings.login_url) login.href = settings.login_url;
       if (authenticated && !settings.authenticated) resetHistory();
@@ -573,7 +682,7 @@ export const agentWidget = String.raw`
       else if ((customLayout || mode === "chat") && !input.disabled && !input.hidden) input.focus();
     }
   };
-  close.onclick = () => { stopVoice(); panel.hidden = true; launcher.setAttribute("aria-expanded", "false"); launcher.focus(); };
+  close.onclick = () => { setExpanded(false); stopVoice(); panel.hidden = true; launcher.setAttribute("aria-expanded", "false"); launcher.focus(); };
   reset.onclick = () => { verificationToken = ""; lastReplyResource = null; resetHistory(); show(""); updateControls(); };
   verify.onclick = () => { stopVoice(); verification.hidden = !verification.hidden; if (!verification.hidden) reference.focus(); };
   connect.onclick = () => {
@@ -614,7 +723,12 @@ export const agentWidget = String.raw`
   sendCode.onclick = () => void performVerification("start");
   verification.onsubmit = event => { event.preventDefault(); void performVerification("confirm"); };
 
+  // The newest message wins: sending again while a reply is on its way drops that reply, and the agent answers the
+  // messages together, so a visitor can correct or add to a question without waiting.
   async function sendChat(optimistic) {
+    chatTurn?.controller.abort();
+    const turn = { controller: new AbortController() };
+    chatTurn = turn;
     busy = true;
     updateControls();
     show("Waiting for a reply…");
@@ -622,30 +736,37 @@ export const agentWidget = String.raw`
     draw();
     try {
       const result = await request("chat", { messages: history.slice(-28),
-        ...(settings?.chat_language_selection && language.value ? { language: language.value } : {}),
+        ...(chosenLanguage ? { language: chosenLanguage } : {}),
         ...(intake?.session_id ? { intake_session: intake.session_id } : {}),
-      });
+      }, "POST", turn.controller.signal);
+      if (chatTurn !== turn) return;
+      if (result.language) chosenLanguage = result.language;
       history = result.messages;
       conversationEnded = result.ended === true;
       draw();
       show(conversationEnded ? "Conversation ended. Select New conversation to start again." : "");
     } catch (error) {
-      if (history.at(-1) === optimistic) {
-        history.pop();
-        input.value = optimistic.message;
-      }
+      if (chatTurn !== turn) return;
+      // Put back what went unanswered (one message or several sent in a row) so it can be sent again.
+      const unanswered = [];
+      while (history.at(-1)?.from === "user") unanswered.unshift(history.pop().message);
+      if (unanswered.length && !input.value.trim()) input.value = unanswered.join("\n");
       draw();
       show(error.message);
-    } finally { busy = false; updateControls(); }
+    } finally {
+      if (chatTurn === turn) { chatTurn = null; busy = false; updateControls(); }
+    }
   }
   async function sendIntake(answer) {
     busy = true;
     updateControls();
     show("Checking your answer…");
     try {
-      const result = await request("intake", { answer, session_id: intake?.session_id, language: language.value || undefined });
+      const choosing = settings.ask_language && !chosenLanguage && !intake?.session_id;  // the language, not a verification answer
+      const result = await request("intake", { answer, session_id: intake?.session_id, language: chosenLanguage || undefined });
+      if (result.language) chosenLanguage = result.language;
       intake = result;
-      intakeMessages.push({ from: "user", message: "Answer submitted" });
+      intakeMessages.push({ from: "user", message: choosing ? answer : "Answer submitted" });
       if (result.message) intakeMessages.push({ from: "bot", message: result.message });
       draw();
       show(result.ended === true ? "Conversation ended. Select New conversation to start again." : "");
@@ -655,7 +776,7 @@ export const agentWidget = String.raw`
   form.onsubmit = event => {
     event.preventDefault();
     const message = input.value.trim();
-    if (!message || busy || input.disabled) return;
+    if (!message || (busy && !chatTurn) || input.disabled) return;
     input.value = "";
     if (settings?.intake && intake?.status !== "complete") void sendIntake(message);
     else void sendChat({ from: "user", to: "bot", message });
@@ -700,7 +821,7 @@ export const agentWidget = String.raw`
     holdTalk.setAttribute("aria-pressed", "false");
     clearTimeout(call.timer);
     clearTimeout(call.slowTimer);
-    captions.hidden = true;
+    captionsShown = false;
     callerCaption.textContent = agentCaption.textContent = "";
     call.peer?.close();
     call.stream?.getTracks().forEach(track => track.stop());
@@ -730,14 +851,8 @@ export const agentWidget = String.raw`
   playVoice.onclick = () => {
     if (liveCall?.speaker) void liveCall.speaker.play().then(() => { playVoice.hidden = true; }).catch(() => {});
   };
-  function connectVoiceEvents(call) {
-    const channel = call.peer.createDataChannel?.("orchestrator-voice");
-    if (!channel) return false;
-    channel.onmessage = message => {
-      if (liveCall !== call || typeof message.data !== "string" || message.data.length > 24000) return;
-      let data;
-      try { data = JSON.parse(message.data); } catch { return; }
-      if (data?.type !== "orchestrator-voice") return;
+  // A call's state and captions, from the call's data channel (or the preview's sample call).
+  function voiceEvent(data) {
       switch (data.event) {
         case "starting": markCall("connecting"); showVoice(title.textContent + " is getting ready…"); break;
         case "listening": markCall("listening"); showVoice(pushToTalk ? "Hold to talk when you’re ready." : "Go ahead, I’m listening."); break;
@@ -754,19 +869,59 @@ export const agentWidget = String.raw`
           } else {
             agentCaption.textContent = (agentCaption.textContent + " " + data.text).trim().slice(-4000);
           }
-          captions.hidden = false;
+          addTranscript(data.event === "caller_caption" ? "caller" : "agent", data.text.slice(0, 4000));
+          captionsShown = true;
+          syncCaptions();
           break;
         }
       }
+  }
+  function connectVoiceEvents(call) {
+    const channel = call.peer.createDataChannel?.("orchestrator-voice");
+    if (!channel) return false;
+    channel.onmessage = message => {
+      if (liveCall !== call || typeof message.data !== "string" || message.data.length > 24000) return;
+      let data;
+      try { data = JSON.parse(message.data); } catch { return; }
+      if (data?.type === "orchestrator-voice") voiceEvent(data);
     };
     return true;
   }
+  // In the console's preview the voice button runs a sample call, with no microphone or server, so the voice mode can
+  // be seen and styled before publishing: each state in turn and a short transcript, until the visitor ends it.
+  function sampleCall() {
+    const call = { sample: true };
+    liveCall = call;
+    transcriptLines = [];
+    transcript.replaceChildren();
+    callerCaption.textContent = agentCaption.textContent = "";
+    pushToTalk = false;
+    updateControls();
+    const steps = [
+      [0, { event: "starting" }],
+      [900, { event: "speaking" }, { event: "agent_caption", text: "Hello! How can I help you today?" }],
+      [2600, { event: "listening" }],
+      [1800, { event: "caller_caption", text: "I’d like to check the status of my claim." }, { event: "thinking" }],
+      [1400, { event: "speaking" }, { event: "agent_caption", text: "Sure. Could you tell me your claim number?" }],
+      [2600, { event: "listening" }],
+    ];
+    const next = index => {
+      if (liveCall !== call || index >= steps.length) return;
+      const [, ...events] = steps[index];
+      for (const data of events) voiceEvent(data);
+      updateControls();
+      if (index + 1 < steps.length) call.timer = setTimeout(() => next(index + 1), steps[index + 1][0]);
+    };
+    next(0);
+  }
   voice.onclick = async () => {
-    if (preview) { showVoice("The microphone starts a call in your published widget."); return; }
     if (liveCall) { stopVoice("Voice call ended."); return; }
+    if (preview) { sampleCall(); return; }
     if (voice.disabled) return;
     const call = {};
     liveCall = call;
+    transcriptLines = [];
+    transcript.replaceChildren();
     markCall("connecting");
     pushToTalk = settings.push_to_talk === "required";
     showVoice("Waiting for microphone access…");
@@ -815,7 +970,8 @@ export const agentWidget = String.raw`
       if (liveCall !== call) return;
       const answer = await request("voice", {
         type: "offer", sdp: call.peer.localDescription.sdp,
-        ...(language.value ? { language: language.value } : {}),
+        // A language already chosen in the chat carries over when it has a voice; otherwise the agent asks.
+        ...(settings.voice_languages?.includes(chosenLanguage) ? { language: chosenLanguage } : {}),
         ...(widgetEvents ? { widget_events: true } : {}),
       });
       if (liveCall !== call) {
@@ -834,7 +990,8 @@ export const agentWidget = String.raw`
     const origin = location.origin;
     window.addEventListener("message", event => {
       if (event.source !== window.parent || event.origin !== origin || event.data?.type !== "orchestrator-widget-preview") return;
-      const { design, name, chat, voice: voiceEnabled, color, welcome, placement, widget_title, widget_subtitle, widget_launcher_text, widget_theme } = event.data;
+      const { design, name, chat, voice: voiceEnabled, color, welcome, placement, widget_title, widget_subtitle, widget_launcher_text, widget_theme,
+        widget_expand } = event.data;
       if (design !== null && (typeof design?.html !== "string" || typeof design.css !== "string")) return;
       if (!settings && design) history = [
         { from: "user", to: "bot", message: "What can you help me with?" },
@@ -842,7 +999,7 @@ export const agentWidget = String.raw`
       ];
       if (!settings || (mode === "chat" && !chat) || (mode === "talk" && !voiceEnabled)) mode = chat ? "chat" : "talk";
       settings = { chat, voice: voiceEnabled, color, placement, welcome: welcome || "Hi! How can I help?", access: "public", name,
-        widget_title, widget_subtitle, widget_launcher_text, widget_theme };
+        widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand };
       authenticated = true;
       applyAppearance();
       show("");

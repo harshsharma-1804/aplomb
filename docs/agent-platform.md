@@ -68,6 +68,10 @@ Copy the generated widget script from **Deploy**, for example:
 
 Omit `data-container` for the floating launcher. In **Deploy → Customize widget → Appearance**, set the widget title, subtitle, launcher text, theme, color, position, and fallback greeting.
 
+The widget header has an **expand** button (turn it off under **Expand button**). It shows arrows pointing out, and in once expanded, drawn in the widget's text color. To use other icons, restyle or replace them with CSS: the icon is an `svg.expand-icon` inside the button, and `[data-expanded]` marks the expanded state, e.g. `.expand-icon { display: none; } [data-widget="expand"]::before { content: "⤢"; } [data-expanded] [data-widget="expand"]::before { content: "⤡"; }`. Expanded, the widget opens as a centered window over the dimmed page, from the floating and the inline widget alike. Chat fills the window. On a call the transcript of both sides fills the left half, one bubble per turn, and the right half holds only the voice button, its state and the call controls (mute, end call, push-to-talk when enabled). Escape, the button again, or a click outside the window brings it back. On small screens it fills the screen. While expanded, the widget element and a design's root carry `data-expanded`.
+
+In chat, visitors can send another message while a reply is on its way, to correct or add to the question: the pending reply is dropped (the server stops that turn) and the agent answers the messages together.
+
 The widget is plain HTML in your page (no iframe or shadow root), inside `<div class="orchestrator-agent-widget">`, so your site's CSS can restyle it. Its own styles are scoped to that element with zero specificity for the scope, so a selector that names it wins, for example `.orchestrator-agent-widget .launcher { border-radius: 4px; }`. The widget color is the `--accent` custom property: `.orchestrator-agent-widget { --accent: #0a7f6f; }` on your site, or `--accent` in a custom design, overrides the color set in the console. While a call runs, the element also carries `data-call` (see below).
 
 On deployments with both channels, the default widget opens in **Chat**. **Talk** opens the voice area, and selecting the microphone starts the call. Voice-only deployments open directly in the voice area.
@@ -96,7 +100,7 @@ The result includes the messages with the agent reply appended. Send recent hist
 ### Customize the embedded widget
 
 In **Agent Registry → Deploy**, open **Customize widget** on the deployment. Under **Appearance**, set **Layout** to
-**Custom design**, edit the starter HTML and CSS, use the desktop or mobile preview to try a sample conversation, then
+**Custom design**, edit the starter HTML and CSS, use the desktop or mobile preview to try a sample conversation (expand it from its header, or start a sample call from the voice button to see voice mode), then
 select **Save widget**. The same embed code loads the design on the next page load. Setting **Layout** back to
 **Default widget** restores the built-in template.
 
@@ -104,6 +108,11 @@ Keep the `launcher`, `panel`, `messages`, and `composer` slots and arrange them 
 `messages` and `composer` slots belong inside the panel. Optional slots such as `input`, `send`,
 and `voice` let you place controls within the composer. The runtime supplies controls for slots omitted
 from the layout. Add `data-widget-label` to rename buttons or change the input prompt.
+An optional `expand` button goes inside the panel and an optional `mute` button inside the composer; without them
+the runtime adds its own next to `close` and next to `voice`. Expanded, the runtime centers the panel. On a call it
+puts the captions in the left half (the full transcript is in `.voice-transcript`), hides the header except its
+expand and close buttons, and centers the rest in the right half. Override any of it with `[data-expanded]` rules,
+for example `[data-expanded] [data-widget="panel"] { border-radius: 20px; }`.
 For voice, add the optional `captions` slot inside the panel to show the live transcript (`.caller-caption` and
 `.agent-caption`). While a call runs, the design's root element (`.widget-root`) carries
 `data-call="connecting"`, `"listening"`, `"thinking"` or `"speaking"`, so CSS can switch to a voice screen, for
@@ -138,10 +147,27 @@ The Relay image can also be supplied via `RELAY_RUNTIME_IMAGE`. Configure browse
 
 Import a `browser_voice` entitlement. Add STT and TTS drivers and their vault credentials under **Tenant Settings → AI Providers** in the **Speech to Text Providers** and **Text to Speech Providers** pages, assign them in **Agent Registry → Voice**, and enable voice on its deployment. Custom speech providers need their base URLs in the gateway host allowlist.
 
-In **Agent Registry → Overview**, add the languages users can choose and set the default. In
+In **Agent Registry → Overview**, add the languages the agent speaks and set the default. In
 **Voice → Speech**, select a language to assign its STT provider, recognition locale, TTS provider, and voice.
 Model settings can inherit the tenant provider's model. Preview voices in the editor using the draft speaking
-rate and pronunciation rules. A language needs active providers and a configured voice to appear as a call option.
+rate and pronunciation rules. A language needs active providers and a configured voice to be spoken on calls.
+
+There is no language picker in the widget: with more than one language, the agent asks first, before saying
+anything else. The opening is only "Which language would you like to continue in: English or বাংলা?" (in chat,
+asked once in each offered language that has built-in wording: English, Hindi, Bengali, French, Spanish, German and
+Portuguese; on a call, in the language the call starts in). The answer is recognised without the model: a language
+named in any of the offered languages ("Bengali", "বাংলা", "bangla please") or by position ("the second one"). The
+agent confirms, then says the AI and recording disclosures, the greeting and the first intake question in that
+language. A first message that is a question instead gets the opening in the language it is written in (or the
+default), then its answer. On a call, the voice and speech recognition switch to the chosen language's providers.
+Calls start in the default voice language, and a language chosen in the chat carries over to a call when it has a
+voice.
+
+Texts with no version in the chosen language (Behaviour's disclosures, greeting and goodbye, the intake
+introduction, questions and messages, and the built-in lines such as "Thank you. You're verified.") are translated
+from the default language by the agent's own model when a visitor first picks that language. The translations are
+kept in memory and reused until the text changes or the server restarts; a translation you enter yourself always
+wins. If the model can't be reached, the default-language text is used.
 
 **Voice → Listening** controls microphone sensitivity, how many words interrupt the agent, and push to talk.
 **Wait after the caller pauses** (default 1.2 seconds) is how long the caller can stop between sentences and
@@ -171,9 +197,11 @@ On calls the agent hangs up about a second after the closing message finishes, a
 In chat, the widget closes the conversation until the user starts a new one. Custom clients see `"ended": true` in
 the chat or intake response. Agents saved before this setting end on common goodbyes in both channels.
 
-Custom interfaces can fetch the language list from a deployment's `/config` endpoint. Pass the selected
-`language` in the chat request or in the WebRTC offer to `POST /__ai/agents/<deployment>/voice`. Select an entry
-from `voice_languages` before starting a call. Apply the returned SDP answer to the audio peer. Collect ICE
+Custom interfaces get the opening (`opening`, ending with the language question when `ask_language` is true)
+from a deployment's `/config` endpoint. Send the first message without a `language`: the chat and intake responses
+return the `language` the visitor chose, which later requests pass back as `language`. A WebRTC offer to
+`POST /__ai/agents/<deployment>/voice` may pass a `language` from `voice_languages`; without one, the agent asks on the
+call. Apply the returned SDP answer to the audio peer. Collect ICE
 candidates into the SDP before posting the offer. To end the call, close the peer and call
 `DELETE /__ai/agents/<deployment>/voice/<session_id>`.
 

@@ -126,6 +126,11 @@ export function findVoiceSession(id: string) {
   )).get();
 }
 
+/** The language the caller chose when the agent asked (see languageChoice.ts): later turns are in it. */
+export function setVoiceSessionLanguage(id: string, language: string) {
+  getDb().update(ai_voice_sessions).set({ language }).where(eq(ai_voice_sessions.id, id)).run();
+}
+
 export function endVoiceSession(id: string) {
   getDb().delete(ai_voice_sessions).where(eq(ai_voice_sessions.id, id)).run();
 }

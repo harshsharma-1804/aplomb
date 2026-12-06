@@ -30,6 +30,7 @@ import aiAdminRouter from "../admin/ai.routes.js";
 import appsRouter from "../apps/apps.routes.js";
 import { importBotBundle } from "../../ai/botTransfer.js";
 import { normalizeVoice } from "../../ai/agentVoiceSettings.js";
+import { clearTranslations } from "../../ai/autoTranslate.js";
 import { retrieveAgentKnowledge } from "../../ai/agentKnowledge.js";
 import registryRouter from "../admin/agentRegistry.routes.js";
 import { logGatewayRequest, loggedFetch } from "../../logging/capture.js";
@@ -110,7 +111,7 @@ function clearCalls() {
   reserveCall = undefined;
 }
 
-function issueLicense(features = ["agent_chat", "browser_voice"], limits = { agent_turns: 100, browser_voice_minutes: 5 }, subject = installationId) {
+function issueLicense(features = ["agent_chat", "browser_voice"], limits = { agent_turns: 100, browser_voice_minutes: 10 }, subject = installationId) {
   return new SignJWT({ plan: "Integration", features, limits })
     .setProtectedHeader({ alg: "RS256" }).setIssuer("aplomb-licensing").setAudience("aplomb-self-hosted")
     .setSubject(subject).setJti("integration").setExpirationTime("1h").sign(keys.privateKey);
@@ -455,10 +456,12 @@ describe("Agent deployments", () => {
       expect((await request(`${endpoint}/behaviour`, { headers: admin })).json()).toEqual({
         ...behaviour, ending: { chat: true, voice: true, common: true, phrases: [], goodbye: {} },
       });
-      expect((await request(`${restaurantId}/config`, { headers })).json()).toMatchObject({
-        welcome: "Hello", languages: ["en", locale, "hi"], voice_languages: ["en", locale], default_voice_language: locale,
-        push_to_talk: "optional", openings: { [locale]: ["Je suis une IA.", "Bonjour"] },
+      const config = (await request(`${restaurantId}/config`, { headers })).json();
+      expect(config).toMatchObject({
+        languages: ["en", locale, "hi"], ask_language: true, voice_languages: ["en", locale], push_to_talk: "optional",
       });
+      expect(config.opening).toHaveLength(1);  // no picker, and nothing before the language question
+      expect(config.opening[0]).toMatch(/^Which language would you like to continue in: English, Français canadien or हिन्दी\? Dans quelle langue .+ आप किस भाषा में /);
       clearCalls();
       const turn = await request(`${restaurantId}/chat`, { body: { ...message, language: locale }, headers });
       expect(turn.status).toBe(200);
@@ -469,9 +472,21 @@ describe("Agent deployments", () => {
       const unavailable = await request(`${restaurantId}/voice`, { body: { ...offer, language: "hi" }, headers });
       expect(unavailable.json().code).toBe("VOICE_LANGUAGE_REQUIRED");
       expect(relay).not.toHaveBeenCalled();
-      expect((await request(`${restaurantId}/voice`, { body: offer, headers })).status).toBe(200);
-      expect(JSON.parse(relay.mock.calls[0]?.[1].body)).toMatchObject({
-        welcome: "Je suis une IA. Cet appel est enregistré. Bonjour",
+      const call = await request(`${restaurantId}/voice`, { body: offer, headers });
+      expect(call.status).toBe(200);
+      const sent = JSON.parse(relay.mock.calls[0]?.[1].body);
+      // Two voice languages and none chosen: the call starts in the default voice language and asks.
+      expect(sent.welcome).toBe("Dans quelle langue souhaitez-vous continuer : anglais ou français canadien ?");
+      expect(sent.ask_language).toBe(true);
+      expect(Object.keys(sent.languages)).toEqual(["en", locale]);
+      expect(sent.languages[locale]).toEqual(sent.speech);
+      const relayAuth = { Authorization: `Bearer ${process.env.ORCH_RELAY_TOKEN}` };
+      const chose = await request(`internal/voice/${call.json().session_id}/language`, { body: { answer: "English please" }, headers: relayAuth });
+      expect(chose.json()).toEqual({ language: "en", message: "Great, let’s continue in English. Hello", answer: false });
+      const other = await request(`internal/voice/${call.json().session_id}/language`, { body: { answer: "When do you open?" }, headers: relayAuth });
+      expect(other.json()).toEqual({ language: "en", message: "Hello", answer: true });  // a question: answered after the opening
+      await request(`${restaurantId}/voice/${call.json().session_id}`, { method: "DELETE", headers });
+      expect(sent).toMatchObject({
         speech: {
           language: locale, recognition_locale: locale, keywords: ["Montréal"], rate: 1.15, voice: "french-voice",
           stt: { label: stt.name, model: "french-stt" }, tts: { label: tts.name, model: "tenant-tts" },
@@ -483,6 +498,62 @@ describe("Agent deployments", () => {
       vi.unstubAllGlobals();
       aiBotRepo.updateRules(db, restaurantBotId, bot.rules, bot.persona);
       agentRegistryRepo.saveSettings(db, restaurantBotId, settings, false);
+    }
+  });
+
+  it("asks the language before anything else, then says the opening translated into the visitor's choice", async () => {
+    const db = getDb();
+    const previous = agentRegistryRepo.settings(db, restaurantBotId);
+    const headers = { Origin: origin };
+    const say = (text: string, language?: string) => request(`${restaurantId}/chat`, { headers,
+      body: { messages: [{ from: "user", to: "bot", message: text }], ...(language ? { language } : {}) } });
+    const reply = mocks.chat.getMockImplementation()!;
+    // The agent's model translates what has no Bengali version of its own.
+    mocks.chat.mockImplementation(async (provider, messages: LlmMessage[], tools, timeout, observation) => observation?.purpose === "translation"
+      ? { content: JSON.stringify((JSON.parse(String(messages.at(-1)!.content)) as string[]).map(text => `[bn] ${text}`)), tool_calls: [] }
+      : reply(provider, messages, tools, timeout, observation));
+    const translations = () => mocks.chat.mock.calls.filter(call => call[4]?.purpose === "translation").length;
+    clearTranslations();
+    try {
+      const behaviour = { ...(previous.behaviour ?? { style: "", instructions: "", greeting: {}, ai_disclosure: {}, recording_disclosure: {} }),
+        ai_disclosure: { en: "This is an AI assistant." }, greeting: { en: "Hello, I'm Ria." }, recording_disclosure: {} };
+      agentRegistryRepo.saveSettings(db, restaurantBotId, { ...previous, behaviour, languages: { options: ["en", "bn"], default: "en" } }, false);
+      const cfg = (await request(`${restaurantId}/config`, { headers })).json();
+      expect(cfg.opening).toEqual(["Which language would you like to continue in: English or বাংলা? আপনি কোন ভাষায় কথা বলতে চান: English অথবা বাংলা?"]);
+      clearCalls();
+      expect((await say("Bengali please")).json()).toEqual({ language: "bn", messages: [
+        { from: "user", to: "bot", message: "Bengali please" },
+        { from: "bot", to: "user", message: "ঠিক আছে, আমরা বাংলায় কথা বলব। [bn] This is an AI assistant. [bn] Hello, I'm Ria." },
+      ] });
+      // The choice is recognised in code; the model only translates (started when the widget loaded its config).
+      expect(mocks.chat.mock.calls.every(call => call[4]?.purpose === "translation")).toBe(true);
+      const made = translations();
+      expect((await say("the second one")).json().messages.at(-1).message).toContain("[bn] Hello, I'm Ria.");
+      expect(translations()).toBe(made);  // kept for later conversations
+      // A question instead of a choice: the opening in the language it is written in, then the answer.
+      const asked = (await say("আপনারা কখন খোলেন?")).json();
+      expect(asked.language).toBe("bn");
+      expect(asked.messages.slice(1).map((message: { message: string }) => message.message))
+        .toEqual(["[bn] This is an AI assistant. [bn] Hello, I'm Ria.", "Agent reply"]);
+      expect((await say("booking claims policy", "bn")).json().language).toBeUndefined();  // chosen: no longer asked
+
+      const intake = { enabled: true, intro: { en: "I’ll confirm your details.", bn: "আপনার তথ্য যাচাই করব।" }, handoff: { en: "How can I help?" },
+        verify_record: false, max_attempts: 2, questions: [
+          { id: "policy", kind: "reference", prompt: { en: "What is your policy number?", bn: "আপনার পলিসি নম্বর কী?" } },
+          { id: "phone", kind: "phone", prompt: { en: "What is your registered phone number?" } },
+        ] };
+      agentRegistryRepo.saveSettings(db, restaurantBotId, { ...agentRegistryRepo.settings(db, restaurantBotId),
+        intake: intake as NonNullable<typeof previous.intake> }, false);
+      expect((await request(`${restaurantId}/config`, { headers })).json().opening).toHaveLength(1);
+      const first = (await request(`${restaurantId}/intake`, { headers, body: { answer: "বাংলা" } })).json();
+      expect(first).toMatchObject({ status: "pending", language: "bn", message:
+        "ঠিক আছে, আমরা বাংলায় কথা বলব। [bn] This is an AI assistant. [bn] Hello, I'm Ria. আপনার তথ্য যাচাই করব। আপনার পলিসি নম্বর কী?" });
+      const next = (await request(`${restaurantId}/intake`, { headers, body: { session_id: first.session_id, answer: "NH-204518", language: "bn" } })).json();
+      expect(next).toMatchObject({ status: "pending", message: "[bn] What is your registered phone number?" });
+    } finally {
+      mocks.chat.mockImplementation(reply);
+      clearTranslations();
+      agentRegistryRepo.saveSettings(db, restaurantBotId, previous, false);
     }
   });
 
@@ -1026,7 +1097,8 @@ describe("Agent deployments", () => {
       agentRegistryRepo.saveSettings(db, restaurantBotId, { ...previous, intake: draft as NonNullable<typeof previous.intake> }, false);
       expect((await request(path, { method: "PUT", headers: admin, body: draft })).status).toBe(200);
       const cfg = (await request(`${restaurantId}/config`, { headers })).json();
-      expect(cfg.openings.en).toEqual(["Hello", "I’ll confirm your details.", "What is your policy number?"]);
+      expect(cfg.opening).toEqual(["Hello", "I’ll confirm your details.", "What is your policy number?"]);
+      expect(cfg.ask_language).toBe(false);
       expect((await send("chat", message)).json()).toMatchObject({ code: "INTAKE_REQUIRED" });
       clearCalls();
       const first = (await send("intake", { answer: "NH-204518" })).json();
@@ -1238,6 +1310,13 @@ describe("Agent deployments", () => {
       const cleared = await request(endpoint, { method: "PUT", headers: admin, body: { ...initial, widget_title: "", widget_subtitle: "" } });
       expect(cleared.status).toBe(200);
       expect((await getConfig()).json()).toMatchObject({ ...appearance, widget_title: initial.name, widget_subtitle: "" });
+      // The expand button: on by default, and turning it off is kept on later updates.
+      expect((await getConfig()).json()).toMatchObject({ widget_expand: true });
+      const expand = { widget_expand: false };
+      expect((await request(endpoint, { method: "PUT", headers: admin, body: { ...initial, ...expand } })).status).toBe(200);
+      expect((await request(endpoint, { method: "PUT", headers: admin, body: initial })).status).toBe(200);
+      expect((await getConfig()).json()).toMatchObject(expand);
+      expect((await request(endpoint, { method: "PUT", headers: admin, body: { ...initial, widget_expand: "yes" } })).status).toBe(400);
     } finally { agentRegistryRepo.deleteDeployment(db, restaurantBotId, id); }
   });
 

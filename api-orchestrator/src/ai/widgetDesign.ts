@@ -7,13 +7,13 @@ export const starterWidgetDesign: WidgetDesign = {
   <section data-widget="panel">
     <header class="widget-header">
       <strong data-widget="title"></strong>
+      <button data-widget="expand"></button>
       <button data-widget="close"></button>
     </header>
     <div data-widget="messages"></div>
     <p data-widget="status"></p>
     <div data-widget="access"></div>
     <div data-widget="verification"></div>
-    <div data-widget="language"></div>
     <form data-widget="composer">
       <input data-widget="input">
       <button data-widget="send"></button>
@@ -48,14 +48,18 @@ export const starterWidgetDesign: WidgetDesign = {
 [data-widget="messages"] .user {
   border-inline-end: 3px solid var(--accent);
 }
+/* Expanded: the widget opens as a centered window and its root carries data-expanded. */
+[data-expanded] [data-widget="panel"] {
+  border-radius: 20px;
+}
 @media (max-width: 340px) {
   [data-widget="input"] { flex-basis: 100%; }
 }`,
 };
 
 const required = ["launcher", "panel", "messages", "composer"];
-const panelSlots = new Set(["title", "close", "messages", "status", "captions", "access", "verification", "language", "composer"]);
-const composerSlots = new Set(["input", "send", "voice", "play-voice", "push-to-talk", "hold-to-talk", "reset"]);
+const panelSlots = new Set(["title", "close", "expand", "messages", "status", "captions", "access", "verification", "language", "composer"]);
+const composerSlots = new Set(["input", "send", "voice", "mute", "play-voice", "push-to-talk", "hold-to-talk", "reset"]);
 const containers = new Set(["panel", "composer", "captions"]);
 export const widgetTags = new Set([
   "article", "aside", "blockquote", "br", "button", "code", "dd", "div", "dl", "dt", "em", "figure", "figcaption",

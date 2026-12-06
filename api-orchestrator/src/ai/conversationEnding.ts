@@ -1,6 +1,7 @@
 // Ending a conversation when the user says goodbye: configured per agent in Behaviour, applied to chat and voice.
 // Matching runs in code, before the model, so ending never depends on the model's reply.
 import { localizedText, type LocalizedText } from "./agentVoiceSettings.js";
+import { autoTranslation } from "./autoTranslate.js";
 
 export type ConversationEnding = {
   chat: boolean;        // end the chat session (the widget closes the conversation)
@@ -72,7 +73,13 @@ export function offersMore(text: string | undefined) {
 
 export function goodbyeMessage(ending: ConversationEnding, language: string, fallback: string) {
   return localizedText(ending.goodbye, language, fallback)
-    || BUILT_IN_GOODBYE[language] || BUILT_IN_GOODBYE[language.split("-")[0]!] || BUILT_IN_GOODBYE.en!;
+    || BUILT_IN_GOODBYE[language] || BUILT_IN_GOODBYE[language.split("-")[0]!]
+    || autoTranslation(BUILT_IN_GOODBYE.en!, language) || BUILT_IN_GOODBYE.en!;
+}
+
+/** The goodbye texts to translate when a visitor picks a language (autoTranslate.ts). */
+export function goodbyeTexts(ending: ConversationEnding | undefined, fallback: string) {
+  return [ending?.goodbye?.[fallback] ?? "", BUILT_IN_GOODBYE.en!].filter(Boolean);
 }
 
 /** The ending for a channel, or undefined when that channel keeps going. Agents saved before this setting use the default. */

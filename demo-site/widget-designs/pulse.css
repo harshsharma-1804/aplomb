@@ -59,7 +59,7 @@
 .pw-id { display: grid; min-width: 0; flex: 1; }
 .pw-title { font-size: 15px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pw-sub { font-size: 12px; color: var(--muted); }
-.pw-close {
+.pw-expand, .pw-close {
   flex: none;
   width: 36px;
   height: 36px;
@@ -71,7 +71,8 @@
   font-size: 0;
 }
 .pw-close::before { content: "✕"; font-size: 14px; }
-.pw-close:hover { background: #e7eaf4; }
+.pw-expand { display: grid; place-items: center; }
+.pw-expand:hover, .pw-close:hover { background: #e7eaf4; }
 
 .pw-day { padding: 10px 0 0; font-size: 12px; color: #8a92ab; text-align: center; }
 
@@ -123,15 +124,12 @@
 }
 @keyframes pw-msg { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
 
-/* Status ("Listening…" on calls), sign-in, verification, language */
+/* Status ("Listening…" on calls), sign-in, verification */
 .pw-status { margin: 0; padding: 0 16px 6px; font-size: 13px; font-weight: 600; color: var(--brand); text-align: center; }
 .pw-status:empty { display: none; }
 .pw-box { margin: 0 14px 8px; padding: 14px; border-radius: 18px; background: var(--card); box-shadow: 0 4px 14px rgba(28, 40, 90, .07); display: grid; gap: 8px; }
 .pw-box:empty { display: none; }
 .pw-box input { width: 100%; padding: 10px 12px; border: 1px solid #e3e7f2; border-radius: 12px; background: #f7f8fc; }
-.pw-lang { display: flex; justify-content: center; align-items: center; gap: 8px; padding: 0 16px 8px; font-size: 13px; color: var(--muted); }
-.pw-lang:empty { display: none; }
-.pw-lang select { padding: 5px 10px; border: 1px solid #e3e7f2; border-radius: 999px; background: #fff; font: inherit; }
 
 /* Composer: one floating pill */
 .pw-composer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 4px 12px 14px; border: 0; }
@@ -311,6 +309,64 @@
 
 button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 
+/* ── Expanded: the widget sets data-expanded on the root while it's open as a centered window ──────── */
+/* Chat: the conversation fills the window, with the message bar along the bottom. */
+[data-expanded] .pw-panel { border-radius: 28px; animation: none; }
+[data-expanded] .pw-head { margin: 14px 14px 6px; }
+[data-expanded] .pw-messages { padding: 12px 28px 18px; }
+[data-expanded] .pw-messages p { max-width: min(70%, 640px); }
+[data-expanded] .pw-composer { padding: 6px 20px 18px; }
+
+/* Call: the header across the top, the transcript on the left, and only the orb, its state and the call buttons
+   (mute, end call, push-to-talk when enabled) centered on the right. Small screens keep the single column. */
+@media (min-width: 641px) {
+  [data-expanded][data-call] .pw-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr auto auto auto auto auto auto 1fr;
+  }
+  [data-expanded][data-call] .pw-panel > * { grid-column: 2; width: auto; min-width: 0; }
+  [data-expanded][data-call] .pw-head {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    position: static;
+    visibility: visible;
+    margin: 14px 14px 0;
+  }
+  [data-expanded][data-call] .pw-mode { display: none; }
+  [data-expanded][data-call] .pw-captions {
+    grid-column: 1;
+    grid-row: 2 / -1;
+    display: block;
+    min-height: 0;
+    margin: 14px 0 0;
+    padding: 18px 22px 22px;
+    overflow-y: auto;
+    border-inline-end: 1px solid #e4e7f1;
+    text-align: start;
+  }
+  [data-expanded][data-call] .pw-orb { grid-row: 3; }
+  [data-expanded][data-call] .pw-status { grid-row: 4; padding-top: 6px; }
+  [data-expanded][data-call] [data-widget="access"] { grid-row: 5; }
+  [data-expanded][data-call] [data-widget="verification"] { grid-row: 6; }
+  [data-expanded][data-call] .pw-composer { grid-row: 8; padding-top: 10px; }
+}
+/* The call transcript in the chat's bubbles: the assistant's on white cards, the caller's in the brand gradient. */
+[data-expanded] .pw-captions .agent-line {
+  padding: 12px 15px;
+  border-radius: 20px 20px 20px 6px;
+  background: var(--card);
+  box-shadow: 0 4px 14px rgba(28, 40, 90, .07);
+  color: var(--ink);
+}
+[data-expanded] .pw-captions .caller-line {
+  padding: 12px 15px;
+  border-radius: 20px 20px 6px 20px;
+  background: linear-gradient(135deg, var(--brand-hi), var(--brand-lo));
+  color: #fff;
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
 @media (max-width: 340px) {
   .pw-messages { height: 320px; }
   .pw-messages p { max-width: 86%; }
@@ -318,3 +374,4 @@ button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
   .pw-panel, .pw-messages p, .pw-orb-core { animation: none !important; }
   .pw-new, .pw-voice, .pw-send { transition: none; }
+}

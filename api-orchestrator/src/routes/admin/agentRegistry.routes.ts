@@ -432,6 +432,9 @@ function saveDeployment(req: import("express").Request, res: import("express").R
   if (theme !== undefined && theme !== "dark" && theme !== "light" && theme !== "auto") {
     return void res.status(400).json(bad("Choose a supported widget theme."));
   }
+  if (body.widget_expand !== undefined && typeof body.widget_expand !== "boolean") {
+    return void res.status(400).json(bad("Turn the expand button on or off."));
+  }
   if ((access === "session" && !auth_app_id) || (auth_app_id && (
     !app || !app.auth_required || !["session", "both"].includes(app.auth_mode) || !login_url
   ))) return void res.status(400).json(bad("Choose a session-enabled app and enter its login page URL."));
@@ -461,6 +464,7 @@ function saveDeployment(req: import("express").Request, res: import("express").R
     ...(body.widget_subtitle !== undefined ? { widget_subtitle: text(body.widget_subtitle, 90) } : {}),
     ...(body.widget_launcher_text !== undefined ? { widget_launcher_text: text(body.widget_launcher_text, 40) } : {}),
     ...(theme !== undefined ? { widget_theme: theme } : {}),
+    ...(body.widget_expand !== undefined ? { widget_expand: body.widget_expand } : {}),
     verifier_endpoint_id, challenge_endpoint_id,
   };
   const row = agentRegistryRepo.saveDeployment(db, agentId, input, id(req.params["id"]) ?? undefined);

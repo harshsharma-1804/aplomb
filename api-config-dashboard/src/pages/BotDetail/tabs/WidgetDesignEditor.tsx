@@ -2,17 +2,17 @@ import { useEffect, useMemo, useState } from "react";
 import { Code2, Monitor, Smartphone } from "lucide-react";
 import { AGENT_ADMIN, type AgentDeployment, type WidgetDesign } from "../../../api/agents";
 import { api } from "../../../api/client";
-import { Btn, ErrorBanner, Field, Modal, Spinner, Tabs } from "../../../components";
+import { Btn, ErrorBanner, Field, Modal, Spinner, Tabs, Toggle } from "../../../components";
 import { WidgetPreview } from "./WidgetPreview";
 import "./deployment-editor.css";
 
 type Source = "appearance" | "html" | "css";
-type Appearance = Pick<AgentDeployment, "widget_title" | "widget_subtitle" | "widget_launcher_text" | "widget_theme" | "welcome" | "color" | "placement">;
+type Appearance = Pick<AgentDeployment, "widget_title" | "widget_subtitle" | "widget_launcher_text" | "widget_theme" | "widget_expand"
+  | "welcome" | "color" | "placement">;
 
-const appearanceOf = ({ widget_title, widget_subtitle, widget_launcher_text, widget_theme, welcome, color, placement }: AgentDeployment): Appearance =>
-  ({ widget_title, widget_subtitle, widget_launcher_text, widget_theme, welcome, color, placement });
+const appearanceOf = ({ widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand, welcome, color, placement }: AgentDeployment): Appearance =>
+  ({ widget_title, widget_subtitle, widget_launcher_text, widget_theme, widget_expand, welcome, color, placement });
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-
 // Everything about how the website widget looks: its texts, color and position, and either the default layout or a
 // custom HTML and CSS design. Saving updates the deployment's existing embed.
 export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
@@ -132,6 +132,13 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
             <p className="ui-hint">{custom
               ? "The color is var(--accent) in your CSS. Set --accent in the design, or in your website’s CSS, to use another color."
               : "Your website’s CSS can restyle the widget too, e.g. .orchestrator-agent-widget { --accent: #0a7f6f; }"}</p>
+            <div className="deployment-editor__state">
+              <div>
+                <strong>Expand button</strong>
+                <p className="ui-hint">Lets visitors open the widget as a centered window over the page.</p>
+              </div>
+              <Toggle label="Expand button" checked={appearance.widget_expand !== false} onChange={widget_expand => update({ widget_expand })} />
+            </div>
             <Field label="Fallback greeting" hint="Used when Behaviour has no greeting for the selected language.">
               <textarea rows={3} className="ui-textarea deployment-editor__greeting" maxLength={280} value={appearance.welcome}
                 onChange={event => update({ welcome: event.target.value })} />
@@ -144,7 +151,7 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
               onChange={event => setDraft({ ...draft, [source]: event.target.value })} />
             <p className="ui-hint">{source === "html"
               ? "Place the data-widget slots in your layout. Add data-widget-label to change a button label or input prompt."
-              : "Style the widget with any CSS layout. var(--accent) is the widget color; set --accent here to use another. Images and fonts must be data: URLs."}</p>
+              : "Style the widget with any CSS layout. var(--accent) is the widget color; set --accent here to use another. [data-expanded] styles the expanded window. Images and fonts must be data: URLs."}</p>
           </>}
           {custom && validationError && <ErrorBanner message={validationError} />}
         </section>
@@ -159,7 +166,7 @@ export function WidgetDesignEditor({ deployment, path, onClose, onPublished }: {
           <div className="widget-preview-stage">
             <WidgetPreview key={custom ? "custom" : "default"} deployment={preview} design={design} mobile={mobile} />
           </div>
-          <p className="ui-hint">Try the layout with sample messages before saving.</p>
+          <p className="ui-hint">Try the layout with sample messages before saving. Expand it, or start a sample call from the voice button.</p>
         </section>
       </div>
       <div className="widget-editor-footer">

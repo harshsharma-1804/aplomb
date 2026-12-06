@@ -159,6 +159,7 @@ export interface AgentDeployment {
   widget_subtitle?: string;
   widget_launcher_text?: string;
   widget_theme?: "dark" | "light" | "auto";
+  widget_expand?: boolean;
   verifier_endpoint_id: string | null;
   challenge_endpoint_id: string | null;
   widget_design?: WidgetDesign | null;

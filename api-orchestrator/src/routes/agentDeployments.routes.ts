@@ -6,8 +6,11 @@ import { Router, type Request, type Response } from "express";
 import { retrieveAgentKnowledge } from "../ai/agentKnowledge.js";
 import {
   authenticRelay, browserIceServers, chargeVoiceSession, createVoiceSession, endVoiceSession, findVoiceSession,
-  voiceRoutes, relayConfigured, relayRequest, relaySpeechSettings, verifiedVoiceResource,
+  voiceRoutes, relayConfigured, relayRequest, relaySpeechSettings, setVoiceSessionLanguage, verifiedVoiceResource,
 } from "../ai/relayVoice.js";
+import { chooseLanguage, confirmationTexts, languageConfirmation, languageQuestion } from "../ai/languageChoice.js";
+import { autoTranslation, prepareTranslations } from "../ai/autoTranslate.js";
+import { goodbyeTexts } from "../ai/conversationEnding.js";
 import { allowsAgents, allowsFeature, meterUsage } from "../licensing/entitlements.js";
 import { type BotChatMessage } from "../ai/chatAgent.js";
 import { observeRejectedTurn, runObservedAgentTurn } from "../ai/observedAgent.js";
@@ -23,7 +26,7 @@ import { aiBotRepo } from "../db/repos/aiBotRepo.js";
 import { appRepo } from "../db/repos/appRepo.js";
 import { appSessionRepo, hashUa, resolveSessionConfig, type SessionPrincipal } from "../db/repos/appSessionRepo.js";
 import { agentWidget } from "../ai/agentWidget.js";
-import { answerIntake, beginIntake, finishIntake, intakeOpening, intakeSession, type AgentIntake } from "../ai/agentIntake.js";
+import { answerIntake, beginIntake, finishIntake, intakeOpening, intakeSession, intakeTexts, type AgentIntake } from "../ai/agentIntake.js";
 import { intakeVerificationArgs, intakeVerificationTool, mappedVerificationResult } from "../ai/intakeVerification.js";
 
 type Deployment = NonNullable<ReturnType<typeof agentRegistryRepo.deployment>>;
@@ -188,7 +191,7 @@ router.post("/internal/voice/:sessionId/:action", async (req, res) => {
     return void res.status(401).json({ error: "The app session ended.", code: "AUTH_REQUIRED" });
   }
   endAuth(session.app_session_id ? "ok" : "skipped");
-  if (!["heartbeat", "turn", "intake"].includes(req.params.action)) return void res.status(404).json(unavailable);
+  if (!["heartbeat", "turn", "intake", "language"].includes(req.params.action)) return void res.status(404).json(unavailable);
   const billed = trace.measure("entitlement", () => chargeVoiceSession(session.id));
   if (!billed) {
     return void res.status(429).json({ error: "Monthly browser voice limit reached.", code: "MONTHLY_LIMIT_REACHED" });
@@ -199,6 +202,18 @@ router.post("/internal/voice/:sessionId/:action", async (req, res) => {
   const settings = agentRegistryRepo.settings(getDb(), bot.id);
   const intake = settings.intake;
   const state = intake?.enabled ? intakeSession(session.id, intakeScope(deployment, intake, session.origin, principal, "voice"), intake) : undefined;
+  if (req.params.action === "language") {
+    // The caller's answer to the language question in the opening. The gateway switches the call's voice and
+    // speech recognition to the language returned, then says `message` (or answers them, when it is null).
+    const answer = req.body?.answer;
+    if (typeof answer !== "string" || !answer.trim() || answer.length > 5000) return void res.status(400).json({ error: "Send the caller's answer." });
+    const routes = voiceRoutes(settings);
+    const choice = chooseLanguage(answer, routes.options.map(option => option.code), session.language ?? routes.languages.default);
+    setVoiceSessionLanguage(session.id, choice.language);
+    const message = await openingAfterChoice(settings, deployment, bot, choice, true);
+    // A question instead of a choice is answered after the opening (intake comes first when it is on).
+    return void res.json({ language: choice.language, message: message || null, answer: !choice.asked && state?.status !== "pending" });
+  }
   if (req.params.action === "intake") {
     if (!intake?.enabled || !state) return void res.status(409).json(intakeRequired);
     await submitIntake(req, res, deployment, bot, intake, state, session.language ?? configuredLanguages(settings).default, "voice");
@@ -277,13 +292,19 @@ function limited(req: Request, res: Response, deployment: Deployment, action: st
   return true;
 }
 
-function openingLines(settings: ReturnType<typeof agentRegistryRepo.settings>, deployment: Deployment, locale: string, voice: boolean) {
+type Settings = ReturnType<typeof agentRegistryRepo.settings>;
+
+// The opening. When the agent offers several languages (`ask` lists them) it is only the language question: nothing
+// else is said before the visitor has chosen. Otherwise, and once they have chosen: the disclosures and greeting, in
+// their language, then the first intake question.
+function openingLines(settings: Settings, deployment: Deployment, locale: string, voice: boolean, ask: string[] = []) {
+  if (ask.length > 1) return [languageQuestion(ask, locale, voice ? "voice" : "chat")];
   const behaviour = settings.behaviour;
   const primary = configuredLanguages(settings).default;
   const opening = [
     localizedText(behaviour?.ai_disclosure, locale, primary),
     voice ? localizedText(behaviour?.recording_disclosure, locale, primary) : "",
-    localizedText(behaviour?.greeting, locale, primary) || deployment.welcome,
+    localizedText(behaviour?.greeting, locale, primary) || autoTranslation(deployment.welcome, locale) || deployment.welcome,
   ].filter(Boolean);
   if (settings.intake?.enabled && (!settings.intake.verify_record || intakeVerificationTool(settings.intake, deployment.verifier_endpoint_id))) {
     opening.push(...intakeOpening(settings.intake, locale, primary));
@@ -291,22 +312,54 @@ function openingLines(settings: ReturnType<typeof agentRegistryRepo.settings>, d
   return opening;
 }
 
+/** Translate what the agent will say from its settings into the visitor's language, where it has no translation
+ * of its own (autoTranslate.ts), by the agent's model; later conversations reuse it. Waits for the opening (said
+ * next); the rest (later intake questions, goodbyes) carries on in the background. */
+async function translateFor(settings: Settings, deployment: Deployment, bot: Bot, language: string) {
+  const primary = configuredLanguages(settings).default;
+  const behaviour = settings.behaviour;
+  const intake = settings.intake?.enabled ? settings.intake : undefined;
+  const opening = [
+    behaviour?.ai_disclosure?.[primary], behaviour?.recording_disclosure?.[primary], behaviour?.greeting?.[primary] || deployment.welcome,
+    intake?.intro?.[primary], intake?.questions[0]?.prompt[primary], ...confirmationTexts(language),
+  ].filter((text): text is string => Boolean(text));
+  const later = [...(intake ? intakeTexts(intake, primary) : []), ...goodbyeTexts(behaviour?.ending, primary)];
+  const provider = aiBotRepo.getActiveProviderFull(getDb(), bot.allowed_provider_ids);
+  void prepareTranslations(later, primary, language, provider);
+  await prepareTranslations(opening, primary, language, provider);
+}
+
+/** What the agent says once the visitor has answered the language question: "Great, let's continue in Bengali."
+ * (when they chose one), then the opening in that language. */
+async function openingAfterChoice(settings: Settings, deployment: Deployment, bot: Bot, choice: { language: string; asked: boolean },
+  voice: boolean) {
+  await translateFor(settings, deployment, bot, choice.language);
+  const opening = openingLines(settings, deployment, choice.language, voice).join(" ");
+  return (choice.asked ? languageConfirmation(choice.language, opening) : undefined) ?? opening;
+}
+
 router.get("/:deploymentId/config", (req, res) => {
   const deployment = deploymentFrom(res);
   const settings = agentRegistryRepo.settings(getDb(), deployment.agent_id);
   const routes = voiceRoutes(settings);
+  const opening = openingLines(settings, deployment, routes.languages.default, false, routes.languages.options);
+  // Translations into the offered languages start now, so they are ready when the visitor answers the question.
+  if (opening.length && routes.languages.options.length > 1) {
+    for (const code of routes.languages.options) void translateFor(settings, deployment, res.locals.bot as Bot, code);
+  }
   res.json({
-    name: deployment.name, welcome: openingLines(settings, deployment, routes.languages.default, false).join(" "),
+    name: deployment.name, welcome: opening.join(" "), opening,
     color: deployment.color, placement: deployment.placement, widget_design: deployment.widget_design ?? null,
     widget_title: deployment.widget_title || deployment.name,
     widget_subtitle: deployment.widget_subtitle ?? "AI assistant",
     widget_launcher_text: deployment.widget_launcher_text || "",
     widget_theme: deployment.widget_theme ?? "dark",
+    widget_expand: deployment.widget_expand !== false,
+    // No language picker: with several languages the agent asks which one, and the widget sends the answer back.
     languages: routes.languages.options, default_language: routes.languages.default,
-    chat_language_selection: Boolean(settings.languages),
-    voice_languages: routes.options.map(option => option.code), default_voice_language: routes.default,
+    ask_language: routes.languages.options.length > 1,
+    voice_languages: routes.options.map(option => option.code),
     push_to_talk: routes.voice?.listening.pushToTalk ?? "off",
-    openings: Object.fromEntries(routes.languages.options.map(code => [code, openingLines(settings, deployment, code, false)])),
     chat: deployment.chat && settings.chat && allowsFeature("agent_chat"),
     voice: deployment.voice && routes.options.length > 0 && allowsFeature("browser_voice") && relayConfigured(),
     ice_servers: deployment.voice && allowsFeature("browser_voice") ? browserIceServers() : [],
@@ -492,6 +545,12 @@ router.post("/:deploymentId/intake", async (req, res) => {
   if (req.body?.answer === undefined && token === undefined) {
     return void res.json({ session_id: state.id, status: state.status, message: intakeOpening(intake, language, languages.default).join(" ") });
   }
+  if (languages.options.length > 1 && req.body?.language === undefined && token === undefined && typeof req.body?.answer === "string") {
+    // The first message answers the language question in the opening; the intake questions follow, in that language.
+    const choice = chooseLanguage(req.body.answer.slice(0, 5000), languages.options, languages.default);
+    const message = await openingAfterChoice(settings, deployment, bot, choice, false);
+    return void res.json({ session_id: state.id, status: state.status, message, language: choice.language });
+  }
   await submitIntake(req, res, deployment, bot, intake, state, language, "chat");
 });
 
@@ -520,12 +579,25 @@ router.post("/:deploymentId/chat", async (req, res) => {
     return void res.status(400).json({ error: "Send up to 30 user or agent messages, ending with a user message." });
   }
   const languages = configuredLanguages(settings);
-  const language = req.body?.language === undefined ? settings.languages?.default : languageCode(req.body.language);
+  let language = req.body?.language === undefined ? settings.languages?.default : languageCode(req.body.language);
   if (req.body?.language !== undefined && (!language || !languages.options.includes(language))) {
     endValidation("error");
     return void res.status(400).json({ error: "Choose a language configured for this agent." });
   }
   endValidation();
+  // With several languages and none chosen yet, the visitor's first message answers the opening's language question
+  // (or, when it is a question of their own, is answered in the language it is written in).
+  const choosing = languages.options.length > 1 && req.body?.language === undefined;
+  let opening: string | undefined;  // said before the answer when the first message was a question, not a choice
+  if (choosing) {
+    const first = input.filter(message => message.from === "user").length === 1;
+    const choice = chooseLanguage(input.at(-1)!.message, languages.options, languages.default);
+    language = first || !choice.asked ? choice.language : languages.default;
+    if (first) {
+      opening = await openingAfterChoice(settings, deployment, bot, choice, false);
+      if (choice.asked) return void res.json({ messages: [...input, { from: "bot", to: "user", message: opening }], language });
+    }
+  }
   const closing = closingMessage(settings, "chat", language, input.at(-1)!.message, input.at(-2));
   if (closing) {
     if (state) state.status = "ended";
@@ -534,11 +606,21 @@ router.post("/:deploymentId/chat", async (req, res) => {
   if (!trace.measure("entitlement", () => meterUsage(getDb(), "agent_turns"))) {
     return void res.status(429).json({ error: "Monthly agent turn limit reached.", code: "MONTHLY_LIMIT_REACHED" });
   }
+  // A visitor who sends another message before the reply arrives drops this request: stop the turn rather than
+  // finish a reply nobody will read.
+  const controller = new AbortController();
+  res.once("close", () => { if (!res.writableFinished) controller.abort(); });
   try {
     const resource = intake?.enabled && intake.verify_record ? state?.resource : access.grant?.subject;
-    const result = await runDeploymentTurn(deployment, bot, input, access.principal, resource, source, trace, undefined, language);
-    res.json({ messages: result.messages });
-  } catch (error) { providerError(res, error); }
+    const result = await runDeploymentTurn(deployment, bot, input, access.principal, resource, source, trace, undefined, language,
+      controller.signal);
+    controller.signal.throwIfAborted();
+    const messages = opening ? [...result.messages.slice(0, -1), { from: "bot", to: "user", message: opening }, ...result.messages.slice(-1)]
+      : result.messages;
+    res.json({ messages, ...(choosing ? { language } : {}) });
+  } catch (error) {
+    if (!controller.signal.aborted) providerError(res, error);
+  }
 });
 
 router.post("/:deploymentId/voice", async (req, res) => {
@@ -565,7 +647,12 @@ router.post("/:deploymentId/voice", async (req, res) => {
     endValidation("error");
     return void res.status(400).json({ error: "Send a WebRTC SDP offer." });
   }
-  const language = req.body?.language === undefined ? routes.default : languageCode(req.body.language);
+  // Without a language from the widget (one chosen earlier in the chat), the call starts in the default voice
+  // language and, when there are several, the agent asks which one to continue in.
+  const ask = req.body?.language === undefined && routes.options.length > 1;
+  const language = req.body?.language === undefined
+    ? routes.default ?? routes.options.find(option => option.code === routes.languages.default)?.code ?? routes.options[0]!.code
+    : languageCode(req.body.language);
   const route = routes.options.find(option => option.code === language);
   if (!route) {
     endValidation("error");
@@ -585,7 +672,10 @@ router.post("/:deploymentId/voice", async (req, res) => {
   }
   try {
     const response = await trace.measureAsync("upstream", () => relayRequest("/orchestrator/offer", "POST", {
-      session_id: voiceSession.id, sdp, type, welcome: openingLines(settings, deployment, route.code, true).join(" "), name: deployment.name,
+      session_id: voiceSession.id, sdp, type, name: deployment.name,
+      welcome: openingLines(settings, deployment, route.code, true, ask ? routes.options.map(option => option.code) : []).join(" "),
+      ask_language: ask,
+      ...(ask ? { languages: Object.fromEntries(routes.options.map(option => [option.code, relaySpeechSettings(routes, option)])) } : {}),
       widget_events: req.body?.widget_events === true,
       intake: Boolean(intake?.enabled),
       speech: relaySpeechSettings(routes, route),

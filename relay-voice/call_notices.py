@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 
 from pipecat.frames.frames import (
-    BotStartedSpeakingFrame, BotStoppedSpeakingFrame, InterruptionFrame,
-    VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame,
+    BotStartedSpeakingFrame, BotStoppedSpeakingFrame, InterimTranscriptionFrame, InterruptionFrame, TranscriptionFrame,
+    UserStartedSpeakingFrame, UserStoppedSpeakingFrame, VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame,
 )
 from relay_runtime.agent.definition import Idle, Waiting
 from relay_runtime.agent.language import phrase as builtin_phrase
@@ -24,6 +25,12 @@ IDLE_LINES = {
     "fr": ("Puis-je vous aider avec autre chose ?", "Vous êtes toujours là ?", "Je vais mettre fin à l’appel. Merci et au revoir."),
     "es": ("¿Hay algo más en lo que pueda ayudarle?", "¿Sigue ahí?", "Voy a terminar la llamada. Gracias y hasta luego."),
 }
+
+
+def last_question(text: str) -> str | None:
+    """The last question in what the agent said: "Thank you. And the mobile number?" -> "And the mobile number?"."""
+    questions = re.findall(r"[^.!?।]*[?？]", text)
+    return questions[-1].strip() if questions else None
 
 
 class CallNotices:
@@ -46,6 +53,14 @@ class CallNotices:
         self.closing_started = False
         self.closed = False
         self.checks = 0
+        # The question the caller is being asked (verification): when they go quiet it is asked again, instead of
+        # "Is there anything else I can help you with?".
+        self.question: str | None = None
+
+    def set_language(self, language: str):
+        """The caller chose another language: holding lines and check-ins follow it."""
+        self.language = language
+        self.base_language = language.split("-")[0]
 
     def task(self, work):
         task = asyncio.create_task(work)
@@ -67,12 +82,16 @@ class CallNotices:
         self.idle_timer = self.task(self.after_quiet())
 
     def frame(self, frame):
-        if isinstance(frame, VADUserStartedSpeakingFrame):
+        # The caller talking stops the check-in. Voice detection can miss quiet or distant speech that speech-to-text
+        # still hears (a turn then starts from the transcript), so the caller's turn and their words count too.
+        if isinstance(frame, (VADUserStartedSpeakingFrame, UserStartedSpeakingFrame)):
             self.caller_speaking = True
             self.reset_idle()
-        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+        elif isinstance(frame, (VADUserStoppedSpeakingFrame, UserStoppedSpeakingFrame)):
             self.caller_speaking = False
             self.schedule_idle()
+        elif isinstance(frame, (InterimTranscriptionFrame, TranscriptionFrame)):
+            self.schedule_idle()  # words from the caller: silence counts from here (nothing while they're talking)
         elif isinstance(frame, BotStartedSpeakingFrame):
             self.agent_speaking = True
             self.closing_started = self.closing_started or self.ending
@@ -98,6 +117,9 @@ class CallNotices:
         line = translated[index] if translated else builtin_phrase(
             self.base_language, ("idle_more", "idle_there", "idle_end")[index]
         )
+        if index == 0 and self.question:  # waiting for an answer: "Are you still there? And the mobile number…?"
+            there = translated[1] if translated else builtin_phrase(self.base_language, "idle_there")
+            line = f"{there} {self.question}"
         self.checks += 1
         if closing:
             self.end_call()

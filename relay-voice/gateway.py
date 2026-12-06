@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import secrets
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from typing import Literal
 
@@ -17,9 +18,11 @@ from pipecat.frames.frames import (
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMTextFrame,
+    ManuallySwitchServiceFrame,
     TTSSpeakFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.service_switcher import ServiceSwitcher
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
@@ -34,7 +37,7 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies, default_user_
 from pipecat.workers.runner import WorkerRunner
 from pydantic import BaseModel, Field, SecretStr
 
-from call_notices import CallNotices
+from call_notices import CallNotices, last_question
 from orchestrator_voice_timing import VoiceTimingObserver
 from speech_test import test_provider
 from widget_voice_events import WidgetVoiceEvents
@@ -105,6 +108,10 @@ class Offer(BaseModel):
     speech: SpeechSettings
     widget_events: bool = False
     intake: bool = False
+    # The agent asks which language to continue in (the opening ends with the question): the speech settings of
+    # each language it can speak, so the call can switch to the caller's choice.
+    ask_language: bool = False
+    languages: dict[str, SpeechSettings] = Field(default_factory=dict, max_length=15)
 
 
 DEFAULT_PAUSE_S = 1.2  # how long a caller may pause between sentences and still be in the same turn
@@ -147,7 +154,8 @@ class GatewayBrain(FrameProcessor):
 
     def __init__(
         self, client: httpx.AsyncClient, session_id: str, timing: VoiceTimingObserver,
-        speech: SpeechSettings, widget: WidgetVoiceEvents | None, intake: bool, pause: CallerPause,
+        speech: SpeechSettings, widget: WidgetVoiceEvents | None, intake: bool, pause: CallerPause, welcome: str = "",
+        ask_language: bool = False,
     ):
         super().__init__()
         self.pause = pause
@@ -158,9 +166,43 @@ class GatewayBrain(FrameProcessor):
         self.widget = widget
         self.intake_pending = intake
         self.notices = CallNotices(speech.language, speech.waiting, speech.idle, self.notice)
+        # The caller's first answer is to the language question, when the agent asks one (see choose_language).
+        self.language_pending = ask_language
+        self.switch_language: Callable[[str], Awaitable[None]] | None = None
+        if intake or ask_language:  # the opening ends with a question: asked again if the caller goes quiet
+            self.notices.question = last_question(welcome)
 
     async def notice(self, text: str):
         await self.push_frame(TTSSpeakFrame(text, append_to_context=False))
+
+    async def choose_language(self, frame: LLMContextFrame, answer: str) -> bool:
+        """The caller answered the language question: switch the call to the language Orchestrator recognised and say
+        the opening in it ("Great, let's continue in Bengali." with the disclosures, greeting and first intake
+        question). False when what they said still needs an answer (a question instead of a choice): it is then
+        answered as a turn, after the opening."""
+        self.language_pending = False
+        self.notices.begin_turn()
+        if self.widget:
+            self.widget.send("thinking")
+        message, then_answer = None, False
+        try:
+            response = await self.client.post(self.path.removesuffix("/turn") + "/language", json={"answer": answer})
+            response.raise_for_status()
+            result = response.json()
+            if self.switch_language:
+                await self.switch_language(result["language"])
+            message = result.get("message")
+            then_answer = result.get("answer") is True
+        except (httpx.HTTPError, ValueError, KeyError):
+            pass
+        self.notices.question = last_question(message) if message and self.intake_pending else None
+        if not message:
+            return False
+        if not then_answer:
+            frame.context.set_messages([])  # the choice isn't part of the conversation the model sees
+        await self.notices.before_reply()
+        await self.notice(message)
+        return not then_answer
 
     async def collect_intake_answer(self, frame: LLMContextFrame, answer: str):
         frame.context.set_messages([])
@@ -178,6 +220,10 @@ class GatewayBrain(FrameProcessor):
                 self.intake_pending = False
                 if self.widget:
                     self.widget.hide_caller_captions = False
+            if result["status"] != "pending":
+                self.notices.question = None
+            elif result["message"]:
+                self.notices.question = last_question(result["message"]) or self.notices.question
             if not result["message"] and result["status"] == "pending":
                 # The caller paused partway through a number: say nothing and keep listening for the rest.
                 await self.notices.before_reply()
@@ -215,6 +261,8 @@ class GatewayBrain(FrameProcessor):
                 messages.append({"from": "user" if item["role"] == "user" else "bot", "message": content[:5000]})
         if not messages or messages[-1]["from"] != "user" or self.notices.ending:
             return  # nothing to answer, or the call is closing
+        if self.language_pending and await self.choose_language(frame, messages[-1]["message"]):
+            return
         if self.intake_pending:
             await self.collect_intake_answer(frame, messages[-1]["message"])
             return
@@ -255,6 +303,26 @@ class GatewayBrain(FrameProcessor):
             self.notices.schedule_idle()
 
 
+def speech_definition(offer: Offer, speech: SpeechSettings, listening: dict) -> AgentDefinition:
+    """The runtime agent definition the speech services are built from, for one language's speech settings."""
+    return AgentDefinition.model_validate({
+        "schemaVersion": "0.1.0", "id": offer.session_id, "name": offer.name,
+        "business": {"id": offer.session_id, "name": offer.name, "timezone": "UTC", "hours": {}},
+        "persona": {"name": offer.name, "greeting": offer.welcome},
+        "instructions": "",
+        "voice": {"language": speech.language, "voices": {speech.tts.kind: speech.voice},
+                  "rate": speech.rate, "pronunciations": speech.pronunciations},
+        "stt": {**listening, "language": speech.recognition_locale or speech.language, "keywords": speech.keywords},
+    })
+
+
+async def build_speech(settings, definition: AgentDefinition, speech: SpeechSettings):
+    return await asyncio.gather(
+        asyncio.to_thread(build_stt, settings, definition, False, speech.stt.choice()),
+        asyncio.to_thread(build_tts, settings, definition, False, speech.tts.choice()),
+    )
+
+
 async def run_call(connection: SmallWebRTCConnection, offer: Offer):
     arguments = SmallWebRTCRunnerArguments(webrtc_connection=connection, session_id=offer.session_id)
     transport = await create_transport(
@@ -262,22 +330,20 @@ async def run_call(connection: SmallWebRTCConnection, offer: Offer):
     )
     listening = dict(offer.speech.listening)
     pause_ms = listening.pop("pauseMs", None)  # read here, not by the runtime's agent definition
-    definition = AgentDefinition.model_validate({
-        "schemaVersion": "0.1.0", "id": offer.session_id, "name": offer.name,
-        "business": {"id": offer.session_id, "name": offer.name, "timezone": "UTC", "hours": {}},
-        "persona": {"name": offer.name, "greeting": offer.welcome},
-        "instructions": "",
-        "voice": {"language": offer.speech.language, "voices": {offer.speech.tts.kind: offer.speech.voice},
-                  "rate": offer.speech.rate, "pronunciations": offer.speech.pronunciations},
-        "stt": {**listening, "language": offer.speech.recognition_locale or offer.speech.language,
-                "keywords": offer.speech.keywords},
-    })
+    definition = speech_definition(offer, offer.speech, listening)
     settings = get_settings()
-    stt, tts, vad = await asyncio.gather(
-        asyncio.to_thread(build_stt, settings, definition, False, offer.speech.stt.choice()),
-        asyncio.to_thread(build_tts, settings, definition, False, offer.speech.tts.choice()),
-        asyncio.to_thread(build_vad, definition.stt),
-    )
+    # Asking for the language: every language's recognition and voice is ready, and the call switches between them.
+    choices = offer.languages if offer.ask_language and len(offer.languages) > 1 else {}
+    order = [offer.speech.language, *(code for code in choices if code != offer.speech.language)] if choices else []
+    services = await asyncio.gather(*(
+        build_speech(settings, speech_definition(offer, choices.get(code, offer.speech), listening), choices.get(code, offer.speech))
+        for code in order or [offer.speech.language]
+    ))
+    vad = await asyncio.to_thread(build_vad, definition.stt)
+    stt_by_language = {code: built[0] for code, built in zip(order, services)}
+    tts_by_language = {code: built[1] for code, built in zip(order, services)}
+    stt = ServiceSwitcher(services=list(stt_by_language.values())) if choices else services[0][0]
+    tts = ServiceSwitcher(services=list(tts_by_language.values())) if choices else services[0][1]
     strategies, pause = caller_turns(definition.stt, pause_ms)
     connected = asyncio.Event()
     async with httpx.AsyncClient(base_url=GATEWAY, headers={"Authorization": f"Bearer {TOKEN}"}, timeout=75) as client:
@@ -290,7 +356,17 @@ async def run_call(connection: SmallWebRTCConnection, offer: Offer):
         )
         timing = VoiceTimingObserver(client, offer.session_id)
         widget = WidgetVoiceEvents(connection, offer.intake) if offer.widget_events else None
-        brain = GatewayBrain(client, offer.session_id, timing, offer.speech, widget, offer.intake, pause)
+        brain = GatewayBrain(client, offer.session_id, timing, offer.speech, widget, offer.intake, pause, offer.welcome,
+                             ask_language=bool(choices))
+
+        async def switch_language(code: str) -> None:
+            # Recognition (upstream of the brain) and the voice (downstream) move to the caller's language.
+            if code in stt_by_language:
+                await brain.push_frame(ManuallySwitchServiceFrame(service=stt_by_language[code]), FrameDirection.UPSTREAM)
+                await brain.push_frame(ManuallySwitchServiceFrame(service=tts_by_language[code]))
+                brain.notices.set_language(choices[code].language)
+
+        brain.switch_language = switch_language
         timing.on_event = brain.notices.frame
         pipeline = Pipeline([
             transport.input(), stt, user, brain, tts, transport.output(), assistant,

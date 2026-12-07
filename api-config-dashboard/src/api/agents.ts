@@ -71,16 +71,18 @@ export interface VoiceProfile {
   tts: { provider_id: string; model: string; voice: string; rate: number };
 }
 
+export interface VoiceListening {
+  sensitivity: "low" | "normal" | "high";
+  interruptionMinWords: number;
+  pushToTalk: "off" | "optional" | "required";
+  pauseMs?: number;
+  vad: { minVolume?: number; confidence?: number; startSecs?: number };
+}
+
 export interface VoiceSettings {
   profiles: Record<string, VoiceProfile>;
   default_language: string | null;
-  listening: {
-    sensitivity: "low" | "normal" | "high";
-    interruptionMinWords: number;
-    pushToTalk: "off" | "optional" | "required";
-    pauseMs?: number;
-    vad: { minVolume?: number; confidence?: number; startSecs?: number };
-  };
+  listening: VoiceListening;
   waiting: {
     enabled: boolean;
     firstAfterMs: number;
@@ -91,6 +93,8 @@ export interface VoiceSettings {
   };
   idle: { enabled: boolean; afterMs: number; checkIns: number; endCall: boolean };
   pronunciations: { word: string; sayAs: string }[];
+  /** Phone calls: a language listed here has its own providers and voice; otherwise the browser settings apply. */
+  phone?: { profiles: Record<string, VoiceProfile>; listening?: VoiceListening };
 }
 
 interface LegacyVoice { stt_id: string; tts_id: string; voice: string; language?: string }

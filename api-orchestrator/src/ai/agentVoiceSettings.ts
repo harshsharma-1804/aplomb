@@ -41,7 +41,12 @@ export type VoiceSettings = {
   waiting: CallFlow["waiting"];
   idle: CallFlow["idle"];
   pronunciations: Pronunciation[];
+  /** Phone calls: a language listed here has its own providers and voice, otherwise it uses the browser's; listening
+   * likewise. Pronunciations and the call flow are shared. */
+  phone?: PhoneVoice;
 };
+export type PhoneVoice = { profiles: Record<string, VoiceProfile>; listening?: VoiceTuning };
+export type VoiceChannel = "browser" | "phone";
 export type LegacyVoice = { stt_id: string; tts_id: string; voice: string; language?: string };
 
 export const defaultListening: VoiceTuning = { sensitivity: "normal", interruptionMinWords: 2, pushToTalk: "off", vad: {} };
@@ -160,7 +165,28 @@ export function parseVoice(input: unknown, providerKind: (id: string) => string 
     if (!stt_id || !tts_id || !voice) throw new Error("Select STT and TTS providers and enter a voice.");
     return { stt_id, tts_id, voice, language: requireLanguage(v.language || "en") };
   }
-  const profiles = Object.entries(record(v.profiles));
+  const settings = parseProfiles(v.profiles, provider);
+  const waiting = record(v.waiting), phrases = record(waiting.phrases), idle = record(v.idle);
+  const first = number(waiting.firstAfterMs, 300, 10000, true), still = number(waiting.stillAfterMs, 2000, 60000, true);
+  if (waiting.enabled && still <= first) throw new Error("The second holding message must play after the first one.");
+  return {
+    profiles: settings, default_language: v.default_language === null ? null : requireLanguage(v.default_language),
+    listening: parseListening(v.listening),
+    waiting: {
+      enabled: boolean(waiting.enabled), firstAfterMs: first, stillAfterMs: still,
+      apologyEveryMs: number(waiting.apologyEveryMs, 5000, 120000, true),
+      style: oneOf(waiting.style ?? "adaptive", ["adaptive", "fixed"] as const),
+      phrases: { first: localized(phrases.first, 280), still: localized(phrases.still, 280), apology: localized(phrases.apology, 280) },
+    },
+    idle: { enabled: boolean(idle.enabled), afterMs: number(idle.afterMs, 3000, 60000, true),
+      checkIns: number(idle.checkIns, 1, 3, true), endCall: boolean(idle.endCall) },
+    pronunciations: parsePronunciations(v.pronunciations),
+    ...(v.phone === undefined || v.phone === null ? {} : { phone: parsePhone(v.phone, provider) }),
+  };
+}
+
+function parseProfiles(input: unknown, provider: (value: unknown, kind: string) => string) {
+  const profiles = Object.entries(record(input));
   if (profiles.length > 15) throw new Error("Configure at most 15 voice languages.");
   const settings: Record<string, VoiceProfile> = {};
   for (const [language, value] of profiles) {
@@ -178,32 +204,41 @@ export function parseVoice(input: unknown, providerKind: (id: string) => string 
         voice: trimmed(tts.voice, 150), rate: number(tts.rate, 0.5, 2) },
     };
   }
-  const listening = record(v.listening), vad = record(listening.vad);
-  const waiting = record(v.waiting), phrases = record(waiting.phrases), idle = record(v.idle);
-  const first = number(waiting.firstAfterMs, 300, 10000, true), still = number(waiting.stillAfterMs, 2000, 60000, true);
-  if (waiting.enabled && still <= first) throw new Error("The second holding message must play after the first one.");
+  return settings;
+}
+
+function parseListening(input: unknown): VoiceTuning {
+  const listening = record(input), vad = record(listening.vad);
   return {
-    profiles: settings, default_language: v.default_language === null ? null : requireLanguage(v.default_language),
-    listening: {
-      sensitivity: oneOf(listening.sensitivity, ["low", "normal", "high"]),
-      interruptionMinWords: number(listening.interruptionMinWords, 1, 10, true),
-      pushToTalk: oneOf(listening.pushToTalk, ["off", "optional", "required"]),
-      ...(listening.pauseMs === undefined ? {} : { pauseMs: number(listening.pauseMs, 300, 5000, true) }),
-      vad: {
-        ...(vad.minVolume === undefined ? {} : { minVolume: number(vad.minVolume, 0.3, 0.95) }),
-        ...(vad.confidence === undefined ? {} : { confidence: number(vad.confidence, 0.3, 0.99) }),
-        ...(vad.startSecs === undefined ? {} : { startSecs: number(vad.startSecs, 0.1, 1) }),
-      },
+    sensitivity: oneOf(listening.sensitivity, ["low", "normal", "high"]),
+    interruptionMinWords: number(listening.interruptionMinWords, 1, 10, true),
+    pushToTalk: oneOf(listening.pushToTalk, ["off", "optional", "required"]),
+    ...(listening.pauseMs === undefined ? {} : { pauseMs: number(listening.pauseMs, 300, 5000, true) }),
+    vad: {
+      ...(vad.minVolume === undefined ? {} : { minVolume: number(vad.minVolume, 0.3, 0.95) }),
+      ...(vad.confidence === undefined ? {} : { confidence: number(vad.confidence, 0.3, 0.99) }),
+      ...(vad.startSecs === undefined ? {} : { startSecs: number(vad.startSecs, 0.1, 1) }),
     },
-    waiting: {
-      enabled: boolean(waiting.enabled), firstAfterMs: first, stillAfterMs: still,
-      apologyEveryMs: number(waiting.apologyEveryMs, 5000, 120000, true),
-      style: oneOf(waiting.style ?? "adaptive", ["adaptive", "fixed"] as const),
-      phrases: { first: localized(phrases.first, 280), still: localized(phrases.still, 280), apology: localized(phrases.apology, 280) },
-    },
-    idle: { enabled: boolean(idle.enabled), afterMs: number(idle.afterMs, 3000, 60000, true),
-      checkIns: number(idle.checkIns, 1, 3, true), endCall: boolean(idle.endCall) },
-    pronunciations: parsePronunciations(v.pronunciations),
+  };
+}
+
+function parsePhone(input: unknown, provider: (value: unknown, kind: string) => string): PhoneVoice {
+  const phone = record(input);
+  const listening = phone.listening === undefined || phone.listening === null ? undefined : parseListening(phone.listening);
+  return {
+    profiles: parseProfiles(phone.profiles ?? {}, provider),
+    // A phone has no push-to-talk button.
+    ...(listening ? { listening: { ...listening, pushToTalk: "off" as const } } : {}),
+  };
+}
+
+/** The settings a call on this channel uses: phone calls take the phone version where one is set. */
+export function voiceForChannel(voice: VoiceSettings, channel: VoiceChannel): VoiceSettings {
+  if (channel === "browser") return voice;
+  return {
+    ...voice,
+    profiles: { ...voice.profiles, ...voice.phone?.profiles },
+    listening: { ...(voice.phone?.listening ?? voice.listening), pushToTalk: "off" },  // a phone has no button to hold
   };
 }
 

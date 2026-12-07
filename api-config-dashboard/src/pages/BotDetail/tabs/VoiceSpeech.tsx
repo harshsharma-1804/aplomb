@@ -4,7 +4,8 @@ import { LayoutList, Play, Plus, Trash2 } from "lucide-react";
 import { AGENT_ADMIN, type SpeechProvider, type VoiceProfile, type VoiceSettings } from "../../../api/agents";
 import { api } from "../../../api/client";
 import { Btn, Card, Field, SectionHead, inputStyle } from "../../../components";
-import { VoicePicker, type VoiceOption } from "./VoicePicker";
+import { PhoneLineToggle, VoicePicker, type VoiceOption } from "./VoicePicker";
+import { phoneSound } from "./phoneSound";
 
 const samples: Record<string, string> = {
   en: "Hello! How can I help you today?",
@@ -26,8 +27,10 @@ function ProviderField({ kind, value, providers, disabled, onChange }: {
   </Field>;
 }
 
-export function VoiceSpeech({ code, profile, providers, disabled, setProfile, pronunciations, setPronunciations }: {
+export function VoiceSpeech({ code, profile, providers, disabled, setProfile, pronunciations, setPronunciations, phone = false }: {
   code: string; profile: VoiceProfile; providers: SpeechProvider[]; disabled: boolean;
+  /** Editing the phone version: samples play as a caller would hear them, and pronunciations are edited under browser. */
+  phone?: boolean;
   setProfile: (profile: VoiceProfile) => void;
   pronunciations: VoiceSettings["pronunciations"];
   setPronunciations: (value: VoiceSettings["pronunciations"]) => void;
@@ -72,11 +75,11 @@ export function VoiceSpeech({ code, profile, providers, disabled, setProfile, pr
               onChange={event => setTts({ model: event.target.value })} />
           </Field>
         </div>
-        <VoiceAudition key={tts.provider_id} code={code} profile={tts} setTts={setTts}
+        <VoiceAudition key={tts.provider_id} code={code} profile={tts} setTts={setTts} phone={phone}
           available={Boolean(synthesis?.is_active)} disabled={disabled} pronunciations={pronunciations} />
       </div>
     </Card>
-    <Card>
+    {!phone && <Card>
       <SectionHead title="Pronunciations" action={!disabled && <Btn variant="secondary" size="sm" disabled={pronunciations.length >= 100}
         onClick={() => setPronunciations([...pronunciations, { word: "", sayAs: "" }])}><Plus /> Add pronunciation</Btn>} />
       <div className="ui-card__body ui-stack">
@@ -95,14 +98,15 @@ export function VoiceSpeech({ code, profile, providers, disabled, setProfile, pr
           {!disabled && <button type="button" className="ui-iconbtn" aria-label={`Remove pronunciation ${index + 1}`} onClick={() => setPronunciations(pronunciations.filter((_, position) => position !== index))}><Trash2 size={16} /></button>}
         </div>)}
       </div>
-    </Card>
+    </Card>}
   </>;
 }
 
-function VoiceAudition({ code, profile, setTts, available, disabled, pronunciations }: {
+function VoiceAudition({ code, profile, setTts, available, disabled, pronunciations, phone }: {
   code: string; profile: VoiceProfile["tts"]; setTts: (patch: Partial<VoiceProfile["tts"]>) => void;
-  available: boolean; disabled: boolean; pronunciations: VoiceSettings["pronunciations"];
+  available: boolean; disabled: boolean; pronunciations: VoiceSettings["pronunciations"]; phone: boolean;
 }) {
+  const [phoneLine, setPhoneLine] = useState(phone);
   const [sample, setSample] = useState(samples[code.split("-")[0]!] ?? "");
   const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [catalogStatus, setCatalogStatus] = useState("");
@@ -139,7 +143,8 @@ function VoiceAudition({ code, profile, setTts, available, disabled, pronunciati
   /** This voice saying the sample with the draft model, rate and pronunciations; the same request plays from memory. */
   async function speak(voice: string, signal?: AbortSignal) {
     const body = JSON.stringify({ text: sample, voice, model: profile.model, language: code, rate: profile.rate, pronunciations });
-    const saved = clips.current.get(body);
+    const key = `${phoneLine ? "phone" : "full"}:${body}`;
+    const saved = clips.current.get(key);
     if (saved) return saved;
     const response = await fetch(`${path}/preview`, {
       method: "POST", credentials: "include", signal, headers: { "Content-Type": "application/json" }, body,
@@ -149,8 +154,9 @@ function VoiceAudition({ code, profile, setTts, available, disabled, pronunciati
       const payload = await response.json().catch(() => null);
       throw new Error(payload?.error || "Could not play the sample.");
     }
-    const url = URL.createObjectURL(await response.blob());
-    clips.current.set(body, url);
+    const audio = await response.blob();
+    const url = URL.createObjectURL(phoneLine ? await phoneSound(audio) : audio);
+    clips.current.set(key, url);
     return url;
   }
 
@@ -188,6 +194,7 @@ function VoiceAudition({ code, profile, setTts, available, disabled, pronunciati
     <Field label="Voice sample" hint="Preview your draft voice settings before saving.">
       <div className="ui-row" style={{ flexWrap: "wrap" }}>
         <input className="ui-grow" style={inputStyle} aria-label="Voice sample" maxLength={500} value={sample} onChange={event => setSample(event.target.value)} />
+        <PhoneLineToggle checked={phoneLine} onChange={setPhoneLine} />
         <Btn variant="secondary" onClick={preview} disabled={disabled || !available || !profile.voice.trim() || !sample.trim() || playing}>
           <Play /> {playing ? "Generating…" : "Preview voice"}
         </Btn>
@@ -197,6 +204,7 @@ function VoiceAudition({ code, profile, setTts, available, disabled, pronunciati
     {clip && <audio controls autoPlay src={clip} aria-label="Voice preview" />}
     {browsing && <VoicePicker voices={voices} loading={loading} status={catalogStatus} reload={() => void loadVoices()}
       selected={profile.voice} sample={sample} setSample={setSample} speak={speak}
+      phoneLine={phoneLine} setPhoneLine={setPhoneLine}
       choose={voice => { setTts({ voice: voice.id }); setBrowsing(false); }} close={() => setBrowsing(false)} />}
   </>;
 }

@@ -1,4 +1,4 @@
-import { configuredLanguages, normalizeVoice, type VoiceProfile } from "./agentVoiceSettings.js";
+import { configuredLanguages, normalizeVoice, voiceForChannel, type VoiceChannel, type VoiceProfile } from "./agentVoiceSettings.js";
 import { loggedFetch } from "../logging/capture.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, gt, lte } from "drizzle-orm";
@@ -73,10 +73,11 @@ function providerForVoice(profile: VoiceProfile, providers: NonNullable<ReturnTy
   return { stt, tts };
 }
 
-export function voiceRoutes(settings: AgentSettings) {
+/** The languages a call can be spoken in, with each one's providers and voice; phone calls use the phone version. */
+export function voiceRoutes(settings: AgentSettings, channel: VoiceChannel = "browser") {
   const languages = configuredLanguages(settings);
   if (!settings.voice) return { languages, voice: null, options: [], default: null };
-  const voice = normalizeVoice(settings.voice, languages);
+  const voice = voiceForChannel(normalizeVoice(settings.voice, languages), channel);
   const providers = agentRegistryRepo.speechProviders(getDb());
   const options = languages.options.flatMap(code => {
     const profile = voice.profiles[code];

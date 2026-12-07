@@ -31,9 +31,11 @@ function FilterSelect({ label, any, value, options, name = (v: string) => v, onC
   </select>;
 }
 
-export function VoicePicker({ voices, loading, status, reload, selected, sample, setSample, speak, choose, close }: {
+export function VoicePicker({ voices, loading, status, reload, selected, sample, setSample, speak, choose, close, phoneLine, setPhoneLine }: {
   voices: VoiceOption[]; loading: boolean; status: string; reload: () => void; selected: string;
   sample: string; setSample: (sample: string) => void;
+  /** Samples play as a caller hears them on a phone line. */
+  phoneLine: boolean; setPhoneLine: (phoneLine: boolean) => void;
   /** Audio (an object URL) of this voice saying the sample phrase. */
   speak: (voice: string, signal: AbortSignal) => Promise<string>;
   choose: (voice: VoiceOption) => void; close: () => void;
@@ -110,7 +112,7 @@ export function VoicePicker({ voices, loading, status, reload, selected, sample,
   function clear() { setQuery(""); setGender(""); setLanguage(""); setAccent(""); setTag(""); }
 
   return <Modal title="Choose a voice" width={920} onClose={close}
-    description="Press play to hear any voice say the sample phrase, with this language’s speech model and speaking rate."
+    description={`Press play to hear any voice say the sample phrase, with this language’s speech model and speaking rate${phoneLine ? ", as a caller hears it on a phone line" : ""}.`}
     footer={<><span className="ui-muted voice-picker__count" role="status">
       {loading ? "Loading voices…" : `Showing ${shown.length} of ${pool.length} voice${pool.length === 1 ? "" : "s"}`}
     </span><Btn variant="secondary" onClick={close}>Close</Btn></>}>
@@ -140,10 +142,11 @@ export function VoicePicker({ voices, loading, status, reload, selected, sample,
           </select>
           {filtered && <Btn variant="ghost" size="sm" onClick={clear}>Clear filters</Btn>}
         </div>
-        <label className="voice-picker__sample">
-          <span className="ui-label">Sample phrase</span>
-          <input style={inputStyle} className="ui-grow" maxLength={500} value={sample} onChange={event => setSample(event.target.value)} />
-        </label>
+        <div className="voice-picker__sample">
+          <span className="ui-label" aria-hidden="true">Sample phrase</span>
+          <input style={inputStyle} className="ui-grow" aria-label="Sample phrase" maxLength={500} value={sample} onChange={event => setSample(event.target.value)} />
+          <PhoneLineToggle checked={phoneLine} onChange={value => { stop(); setPhoneLine(value); }} />
+        </div>
         {message && <p className="ui-hint voice-picker__message" role="alert">{message}</p>}
       </div>
 
@@ -182,4 +185,11 @@ export function VoicePicker({ voices, loading, status, reload, selected, sample,
         </ul>}
     </div>
   </Modal>;
+}
+
+export function PhoneLineToggle({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return <label className="ui-row" style={{ gap: 6, whiteSpace: "nowrap" }}
+    title="Plays samples the way a phone line carries them: narrower and less clear than in a browser.">
+    <input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} /> Hear as a phone call
+  </label>;
 }

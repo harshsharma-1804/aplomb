@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AGENT_ADMIN, type AgentSettings, type LanguageSettings, type SpeechProvider, type VoiceSettings } from "../../../api/agents";
+import { AGENT_ADMIN, type AgentSettings, type LanguageSettings, type SpeechProvider, type VoiceListening, type VoiceSettings } from "../../../api/agents";
 import { api } from "../../../api/client";
 import { Btn, Card, ErrorBanner, Field, SectionHead, Spinner, inputStyle } from "../../../components";
 import { usePageSave } from "../../../components/PageSave";
@@ -7,12 +7,15 @@ import { agentLanguages, editableVoice, emptyProfile, languageName } from "./age
 import { VoiceSpeech } from "./VoiceSpeech";
 
 const sections = ["Speech", "Listening", "Call flow"] as const;
+const channels = { browser: "Browser calls", phone: "Phone calls" } as const;
+type Channel = keyof typeof channels;
 
 export function VoiceTab({ agentId, readonly }: { agentId: string; readonly: boolean }) {
   const [voice, setVoice] = useState<VoiceSettings | null>();
   const [languages, setLanguages] = useState<LanguageSettings>();
   const [providers, setProviders] = useState<SpeechProvider[]>([]);
   const [section, setSection] = useState<typeof sections[number]>("Speech");
+  const [channel, setChannel] = useState<Channel>("browser");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -40,10 +43,15 @@ export function VoiceTab({ agentId, readonly }: { agentId: string; readonly: boo
     setBusy(true);
     setError("");
     try {
+      const spoken = (profiles: VoiceSettings["profiles"]) =>
+        Object.fromEntries(Object.entries(profiles).filter(([key]) => languages?.options.includes(key)));
+      const phone = voice?.phone && { ...voice.phone, profiles: spoken(voice.phone.profiles) };
       const cleaned = voice && {
         ...voice,
-        profiles: Object.fromEntries(Object.entries(voice.profiles).filter(([key]) => languages?.options.includes(key))),
+        profiles: spoken(voice.profiles),
         pronunciations: voice.pronunciations.filter(rule => rule.word.trim() || rule.sayAs.trim()),
+        // Nothing of its own: phone calls use the browser settings.
+        phone: phone && (Object.keys(phone.profiles).length || phone.listening) ? phone : undefined,
       };
       if (cleaned?.pronunciations.some(rule => !rule.word.trim() || !rule.sayAs.trim())) {
         throw new Error("Enter both the word and how to pronounce it, or remove the unfinished row.");
@@ -58,17 +66,28 @@ export function VoiceTab({ agentId, readonly }: { agentId: string; readonly: boo
   return <div className="ui-stack">
     {error && <ErrorBanner message={error} />}
     <Card>
-      <SectionHead title="Browser voice" />
+      <SectionHead title="Voice calls" />
       <div className="ui-card__body ui-stack">
         <label className="ui-row">
           <input type="checkbox" disabled={disabled} checked={Boolean(voice)}
             onChange={event => setVoice(event.target.checked ? editableVoice({ languages, voice: null }) : null)} />
-          Enable browser voice
+          Enable voice calls
         </label>
         {voice && <div className="ui-row" role="group" aria-label="Voice settings" style={{ flexWrap: "wrap" }}>
           {sections.map(item => <Btn size="sm" variant={section === item ? "primary" : "secondary"} aria-pressed={section === item}
             key={item} onClick={() => setSection(item)}>{item}</Btn>)}
         </div>}
+        {voice && section !== "Call flow" && <div className="ui-row" style={{ flexWrap: "wrap" }}>
+          <span className="ui-label" style={{ margin: 0 }}>Settings for</span>
+          <div className="ui-seg" role="group" aria-label="Settings for">
+            {(Object.keys(channels) as Channel[]).map(item => <button type="button" key={item} aria-pressed={channel === item}
+              className={`ui-seg__item ${channel === item ? "is-active" : ""}`} onClick={() => setChannel(item)}>{channels[item]}</button>)}
+          </div>
+        </div>}
+        {voice && section !== "Call flow" && channel === "phone" && <p className="ui-hint" style={{ margin: 0 }}>
+          Used when callers reach this agent on a phone number. Anything you don’t set here follows the browser settings.
+        </p>}
+        {voice && section === "Call flow" && <p className="ui-hint" style={{ margin: 0 }}>Browser and phone calls share the call flow.</p>}
       </div>
     </Card>
     {voice && section === "Speech" && <>
@@ -88,18 +107,64 @@ export function VoiceTab({ agentId, readonly }: { agentId: string; readonly: boo
           </Field>
         </div>
       </Card>
-      <VoiceSpeech key={code} code={code} profile={voice.profiles[code] ?? emptyProfile(code)} providers={providers} disabled={disabled}
-        setProfile={profile => setVoice({ ...voice, profiles: { ...voice.profiles, [code]: profile } })}
-        pronunciations={voice.pronunciations} setPronunciations={pronunciations => setVoice({ ...voice, pronunciations })} />
+      {channel === "phone" && <PhoneFollows label={`Use the browser settings for phone calls in ${languageName(code)}`}
+        follows={!voice.phone?.profiles[code]} disabled={disabled}
+        summary={describeProfile(voice.profiles[code], providers)}
+        follow={follows => setVoice(withPhone(voice, phone => {
+          const profiles = { ...phone.profiles };
+          if (follows) delete profiles[code];
+          else profiles[code] = structuredClone(voice.profiles[code] ?? emptyProfile(code));
+          return { ...phone, profiles };
+        }))} />}
+      {(channel === "browser" || voice.phone?.profiles[code]) && <VoiceSpeech key={`${channel}-${code}`} code={code} phone={channel === "phone"}
+        profile={(channel === "phone" ? voice.phone?.profiles[code] : voice.profiles[code]) ?? emptyProfile(code)} providers={providers} disabled={disabled}
+        setProfile={profile => setVoice(channel === "phone"
+          ? withPhone(voice, phone => ({ ...phone, profiles: { ...phone.profiles, [code]: profile } }))
+          : { ...voice, profiles: { ...voice.profiles, [code]: profile } })}
+        pronunciations={voice.pronunciations} setPronunciations={pronunciations => setVoice({ ...voice, pronunciations })} />}
     </>}
-    {voice && section === "Listening" && <Listening value={voice.listening} disabled={disabled}
+    {voice && section === "Listening" && channel === "browser" && <Listening value={voice.listening} disabled={disabled}
       update={listening => setVoice({ ...voice, listening })} />}
+    {voice && section === "Listening" && channel === "phone" && <>
+      <PhoneFollows label="Use the browser listening settings for phone calls" follows={!voice.phone?.listening} disabled={disabled}
+        follow={follows => setVoice(withPhone(voice, phone => follows
+          ? { profiles: phone.profiles }
+          : { ...phone, listening: { ...structuredClone(voice.listening), pushToTalk: "off" } }))} />
+      {voice.phone?.listening && <Listening value={voice.phone.listening} disabled={disabled} phone
+        update={listening => setVoice(withPhone(voice, phone => ({ ...phone, listening })))} />}
+    </>}
     {voice && section === "Call flow" && <CallFlow voice={voice} update={setVoice} languages={languages} disabled={disabled} />}
   </div>;
 }
 
-function Listening({ value, disabled, update }: {
-  value: VoiceSettings["listening"]; disabled: boolean; update: (value: VoiceSettings["listening"]) => void;
+function withPhone(voice: VoiceSettings, change: (phone: NonNullable<VoiceSettings["phone"]>) => NonNullable<VoiceSettings["phone"]>): VoiceSettings {
+  return { ...voice, phone: change(voice.phone ?? { profiles: {} }) };
+}
+
+function describeProfile(profile: VoiceSettings["profiles"][string] | undefined, providers: SpeechProvider[]) {
+  const name = (id: string | undefined) => providers.find(provider => provider.id === id)?.name;
+  const tts = name(profile?.tts.provider_id), stt = name(profile?.stt.provider_id);
+  if (!profile || !tts || !stt) return "Browser calls in this language aren’t set up yet.";
+  return `Same as browser calls: ${stt} listens, ${tts} speaks${profile.tts.voice ? ` with voice ${profile.tts.voice}` : ""}.`;
+}
+
+/** On the phone settings: whether this part follows the browser settings or has its own. */
+function PhoneFollows({ label, follows, follow, disabled, summary }: {
+  label: string; follows: boolean; follow: (follows: boolean) => void; disabled: boolean; summary?: string;
+}) {
+  return <Card>
+    <div className="ui-card__body ui-stack">
+      <label className="ui-row"><input type="checkbox" checked={follows} disabled={disabled}
+        onChange={event => follow(event.target.checked)} /> {label}</label>
+      <p className="ui-hint" style={{ margin: 0 }}>{follows
+        ? summary ?? "Phone calls use the browser settings."
+        : "Phone calls use the settings below. Tick the box to go back to the browser settings."}</p>
+    </div>
+  </Card>;
+}
+
+function Listening({ value, disabled, update, phone = false }: {
+  value: VoiceListening; disabled: boolean; update: (value: VoiceListening) => void; phone?: boolean;
 }) {
   const detector = [
     { key: "minVolume", label: "Minimum volume", min: 0.3, max: 0.95, step: 0.01 },
@@ -120,12 +185,12 @@ function Listening({ value, disabled, update }: {
           <input style={inputStyle} type="number" min={1} max={10} value={value.interruptionMinWords} disabled={disabled}
             onChange={event => update({ ...value, interruptionMinWords: Number(event.target.value) })} />
         </Field>
-        <Field label="Push to talk">
+        {!phone && <Field label="Push to talk">
           <select className="ui-select" value={value.pushToTalk} disabled={disabled}
             onChange={event => update({ ...value, pushToTalk: event.target.value as typeof value.pushToTalk })}>
             <option value="off">Off</option><option value="optional">Let the caller choose</option><option value="required">Required</option>
           </select>
-        </Field>
+        </Field>}
         {/* Sentences said with shorter pauses between them reach the agent as one message. */}
         <TimeField label="Wait after the caller pauses" min={0.3} max={5} value={value.pauseMs ?? DEFAULT_PAUSE_MS}
           disabled={disabled} onChange={pauseMs => update({ ...value, pauseMs })} />

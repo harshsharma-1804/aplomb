@@ -195,6 +195,13 @@ language, accent and tag (whatever the provider reports; Cartesia gives gender a
 also give tags), and press play on any voice to hear it say the sample phrase, without choosing it first. A voice ID can
 still be typed in. A language needs active providers and a configured voice to be spoken on calls.
 
+**Settings for: Phone calls** (on Speech and Listening) gives phone calls their own version. Each language uses the
+browser settings until you untick *Use the browser settings for phone calls*: it then has its own providers, models and
+voice (for example a phone-tuned recognition model). Listening works the same way, without push-to-talk. Pronunciations
+and the call flow are shared. While editing the phone version, samples play as a caller hears them: 8 kHz mu-law,
+300 to 3,400 Hz (*Hear as a phone call*). Stored as `voice.phone` (`profiles`, optional `listening`); the orchestrator's
+`voiceRoutes(settings, "phone")` resolves it for a phone call. Phone numbers are not connected to Aplomb's gateway yet.
+
 There is no language picker in the widget: with more than one language, the agent asks first, before saying
 anything else. The opening is only "Which language would you like to continue in: English or বাংলা?" (in chat,
 asked once in each offered language that has built-in wording: English, Hindi, Bengali, French, Spanish, German and

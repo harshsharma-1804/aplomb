@@ -180,16 +180,30 @@ router.post(["/speech-providers/test", "/speech-providers/:id/test"], async (req
   }
 });
 
+const voiceGenders = new Set(["female", "male", "neutral"]);
+const words = (value: unknown, count: number, length: number) =>
+  Array.isArray(value) ? value.slice(0, count).map(item => text(item, length)).filter(Boolean) : [];
+
+/** A voice as the console's voice picker shows it; the Relay gives every provider's voices this shape. */
+function voiceDetails(entry: Record<string, unknown>, id: string) {
+  const gender = text(entry.gender, 20);
+  return {
+    id, name: text(entry.name, 150) || id, tagline: text(entry.tagline, 150), description: text(entry.description, 400),
+    gender: voiceGenders.has(gender) ? gender : "", languages: words(entry.languages, 40, 20),
+    accents: words(entry.accents, 10, 60), tags: words(entry.tags, 12, 40), owned: entry.owned === true,
+  };
+}
+
 router.post("/speech-providers/:id/voices", async (req, res) => {
   const provider = agentRegistryRepo.speechProvider(getDb(), req.params.id);
   if (provider?.kind !== "tts" || !provider.is_active) return void res.status(404).json(missing);
   try {
     const result = await relayRequest("/orchestrator/speech/voices", "POST", relaySpeechChoice(provider), 25_000);
     if (!result.ok) throw new Error("Voice catalog unavailable.");
-    const output = await result.json() as { voices?: { id?: unknown; name?: unknown }[] };
-    const voices = Array.isArray(output.voices) ? output.voices.slice(0, 500).flatMap(entry => {
+    const output = await result.json() as { voices?: Record<string, unknown>[] };
+    const voices = Array.isArray(output.voices) ? output.voices.slice(0, 1000).flatMap(entry => {
       const voiceId = text(entry?.id, 150);
-      return voiceId ? [{ id: voiceId, name: text(entry?.name, 150) || voiceId }] : [];
+      return voiceId ? [voiceDetails(entry, voiceId)] : [];
     }) : [];
     res.set("Cache-Control", "no-store").json({ voices });
   } catch { res.status(502).json(bad("Could not load voices. Enter the voice ID manually.")); }

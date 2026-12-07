@@ -1,0 +1,53 @@
+/* The voice picker pop-up on the agent's Voice tab. */
+.ui-modal:has(.voice-picker) { height: min(760px, calc(100vh - 48px)); }
+.ui-modal:has(.voice-picker) .ui-modal__body { padding-top: 0; }
+.ui-modal:has(.voice-picker) .ui-modal__foot { align-items: center; }
+.voice-picker__count { margin-right: auto; font-size: 12.5px; }
+
+.voice-picker__bar {
+  position: sticky; top: 0; z-index: 1; display: flex; flex-direction: column; gap: 10px;
+  margin: 0 -18px; padding: 14px 18px 12px; background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.voice-picker__row { flex-wrap: wrap; gap: 8px; }
+.voice-picker__row .ui-select { width: auto; max-width: 210px; }
+.voice-picker__sample { display: flex; align-items: center; gap: 10px; }
+.voice-picker__sample .ui-label { margin: 0; white-space: nowrap; }
+.voice-picker__message { margin: 0; color: var(--danger); }
+
+.voice-picker__list { list-style: none; margin: 0 -18px; padding: 0; }
+.voice-picker__voice {
+  display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; gap: 14px;
+  padding: 12px 18px; border-bottom: 1px solid var(--border);
+}
+.voice-picker__voice:hover { background: var(--surface-hover); }
+.voice-picker__voice.is-selected { background: var(--selection); }
+
+.voice-picker__play {
+  display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; cursor: pointer;
+  color: var(--text); background: var(--surface); border: 1px solid var(--border-strong, var(--border));
+  transition: background var(--dur-1, .12s), color var(--dur-1, .12s);
+}
+.voice-picker__play svg { width: 15px; height: 15px; }
+.voice-picker__play:not(.is-playing) svg { margin-left: 2px; }
+.voice-picker__play:hover:not(:disabled), .voice-picker__play.is-playing { color: var(--primary-text); background: var(--primary); border-color: var(--primary); }
+.voice-picker__play:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.voice-picker__play:disabled { cursor: not-allowed; opacity: .5; }
+.voice-picker__play.is-playing svg:not(.voice-picker__spin) { fill: currentColor; }
+.voice-picker__spin { animation: voice-picker-spin .9s linear infinite; margin-left: 0 !important; }
+@keyframes voice-picker-spin { to { transform: rotate(360deg); } }
+
+.voice-picker__main { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.voice-picker__name { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-picker__name strong { font-weight: 650; }
+.voice-picker__name span { color: var(--muted); }
+.voice-picker__description { margin: 0; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-picker__meta { display: flex; flex-wrap: wrap; gap: 5px; }
+.voice-picker__tag { background: transparent; }
+.voice-picker__chosen { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; color: var(--primary); font-size: 12.5px; font-weight: 600; }
+
+@media (max-width: 640px) {
+  .voice-picker__voice { grid-template-columns: 38px minmax(0, 1fr); }
+  .voice-picker__voice > :last-child { grid-column: 2; justify-self: start; }
+  .voice-picker__sample { flex-direction: column; align-items: stretch; gap: 4px; }
+}
+@media (prefers-reduced-motion: reduce) { .voice-picker__spin { animation: none; } }

@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Play, Plus, Trash2 } from "lucide-react";
+import { LayoutList, Play, Plus, Trash2 } from "lucide-react";
 import { AGENT_ADMIN, type SpeechProvider, type VoiceProfile, type VoiceSettings } from "../../../api/agents";
 import { api } from "../../../api/client";
 import { Btn, Card, Field, SectionHead, inputStyle } from "../../../components";
+import { VoicePicker, type VoiceOption } from "./VoicePicker";
 
 const samples: Record<string, string> = {
   en: "Hello! How can I help you today?",
@@ -103,27 +104,54 @@ function VoiceAudition({ code, profile, setTts, available, disabled, pronunciati
   available: boolean; disabled: boolean; pronunciations: VoiceSettings["pronunciations"];
 }) {
   const [sample, setSample] = useState(samples[code.split("-")[0]!] ?? "");
-  const [voices, setVoices] = useState<{ id: string; name: string }[]>([]);
+  const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [catalogStatus, setCatalogStatus] = useState("");
   const [previewStatus, setPreviewStatus] = useState("");
   const [loading, setLoading] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [clip, setClip] = useState("");
-  const voiceList = useId();
   const controller = useRef<AbortController | null>(null);
+  const clips = useRef(new Map<string, string>());  // sample audio by voice and settings, kept while this tab is open
   const path = `${AGENT_ADMIN}/speech-providers/${encodeURIComponent(profile.provider_id)}`;
-  useEffect(() => () => controller.current?.abort(), []);
-  useEffect(() => () => { if (clip) URL.revokeObjectURL(clip); }, [clip]);
+  const chosen = voices.find(voice => voice.id === profile.voice);
+  useEffect(() => () => {
+    controller.current?.abort();
+    for (const url of clips.current.values()) URL.revokeObjectURL(url);
+  }, []);
 
   async function loadVoices() {
     setLoading(true);
     setCatalogStatus("");
     try {
-      const result = await api.post<{ voices: { id: string; name: string }[] }>(`${path}/voices`, {}, { quiet: true });
+      const result = await api.post<{ voices: VoiceOption[] }>(`${path}/voices`, {}, { quiet: true });
       setVoices(result.voices);
-      setCatalogStatus(result.voices.length ? "Choose a voice by name or enter its ID." : "This provider did not return a voice list. Enter a voice ID.");
+      if (!result.voices.length) setCatalogStatus("This provider did not return a voice list. Enter a voice ID.");
     } catch (error) { setCatalogStatus(error instanceof Error ? error.message : String(error)); }
     finally { setLoading(false); }
+  }
+
+  function browse() {
+    setBrowsing(true);
+    if (!voices.length && !loading) void loadVoices();
+  }
+
+  /** This voice saying the sample with the draft model, rate and pronunciations; the same request plays from memory. */
+  async function speak(voice: string, signal?: AbortSignal) {
+    const body = JSON.stringify({ text: sample, voice, model: profile.model, language: code, rate: profile.rate, pronunciations });
+    const saved = clips.current.get(body);
+    if (saved) return saved;
+    const response = await fetch(`${path}/preview`, {
+      method: "POST", credentials: "include", signal, headers: { "Content-Type": "application/json" }, body,
+    });
+    if (response.status === 401) window.dispatchEvent(new CustomEvent("dashboard:unauthenticated"));
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw new Error(payload?.error || "Could not play the sample.");
+    }
+    const url = URL.createObjectURL(await response.blob());
+    clips.current.set(body, url);
+    return url;
   }
 
   async function preview() {
@@ -133,17 +161,8 @@ function VoiceAudition({ code, profile, setTts, available, disabled, pronunciati
     const request = new AbortController();
     controller.current = request;
     try {
-      const response = await fetch(`${path}/preview`, {
-        method: "POST", credentials: "include", signal: request.signal, headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: sample, voice: profile.voice, model: profile.model, language: code, rate: profile.rate, pronunciations }),
-      });
-      if (response.status === 401) window.dispatchEvent(new CustomEvent("dashboard:unauthenticated"));
-      if (!response.ok) {
-        const payload = await response.json().catch(() => null);
-        throw new Error(payload?.error || "Could not play the sample.");
-      }
-      const audio = await response.blob();
-      if (!request.signal.aborted) setClip(URL.createObjectURL(audio));
+      const url = await speak(profile.voice.trim(), request.signal);
+      if (!request.signal.aborted) setClip(url);
     } catch (error) {
       if (!request.signal.aborted) setPreviewStatus(error instanceof Error ? error.message : String(error));
     } finally {
@@ -151,14 +170,14 @@ function VoiceAudition({ code, profile, setTts, available, disabled, pronunciati
     }
   }
 
+  const voiceHint = catalogStatus || (chosen ? [chosen.name, chosen.tagline].filter(Boolean).join(" – ") : "Browse the provider’s voices, or enter a voice ID.");
   return <>
     <div className="ui-formgrid">
-      <Field label="Voice name or ID" hint={catalogStatus || undefined}>
+      <Field label="Voice name or ID" hint={voiceHint}>
         <div className="ui-row">
-          <input style={inputStyle} className="ui-grow" aria-label="Voice name or ID" maxLength={150} value={profile.voice} list={voices.length ? voiceList : undefined}
+          <input style={inputStyle} className="ui-grow" aria-label="Voice name or ID" maxLength={150} value={profile.voice}
             disabled={disabled} onChange={event => setTts({ voice: event.target.value })} />
-          <datalist id={voiceList}>{voices.map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)}</datalist>
-          <Btn variant="secondary" disabled={!available || loading || disabled} onClick={loadVoices}>{loading ? "Loading…" : "Load voices"}</Btn>
+          <Btn variant="secondary" disabled={!available || disabled} onClick={browse}><LayoutList /> Browse voices</Btn>
         </div>
       </Field>
       <Field label="Speaking rate" hint="1 is the provider’s normal rate.">
@@ -176,5 +195,8 @@ function VoiceAudition({ code, profile, setTts, available, disabled, pronunciati
     </Field>
     {previewStatus && <p role="status" className="ui-hint">{previewStatus}</p>}
     {clip && <audio controls autoPlay src={clip} aria-label="Voice preview" />}
+    {browsing && <VoicePicker voices={voices} loading={loading} status={catalogStatus} reload={() => void loadVoices()}
+      selected={profile.voice} sample={sample} setSample={setSample} speak={speak}
+      choose={voice => { setTts({ voice: voice.id }); setBrowsing(false); }} close={() => setBrowsing(false)} />}
   </>;
 }

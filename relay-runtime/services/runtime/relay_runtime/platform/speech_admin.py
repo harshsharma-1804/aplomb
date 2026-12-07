@@ -22,7 +22,9 @@ CARTESIA = "https://api.cartesia.ai"
 CARTESIA_VERSION = "2025-04-16"
 ELEVENLABS = "https://api.elevenlabs.io"
 DEEPGRAM = "https://api.deepgram.com"
+CARTESIA_VOICES_VERSION = "2026-08-14"  # the voice list with gender, accents and a tagline
 TIMEOUT = httpx.Timeout(20.0, connect=8.0)
+MAX_VOICES = 1000
 
 KOKORO_DIR = Path.home() / ".cache" / "pipecat" / "kokoro-onnx"
 KOKORO_LANGUAGES = {
@@ -70,6 +72,67 @@ def _http_error(service: str, r: httpx.Response) -> SpeechAdminError:
 # -- Kokoro (local) ---------------------------------------------------------------------------------------
 def _kokoro_files() -> tuple[Path, Path]:
     return KOKORO_DIR / "kokoro-v1.0.onnx", KOKORO_DIR / "voices-v1.0.bin"
+
+
+# -- Voice details ---------------------------------------------------------------------------------------
+# Every provider's voices come back in one shape, so the console can filter them the same way:
+# {id, name, tagline, description, gender (female | male | neutral | ""), languages (codes), accents, tags, owned}
+GENDERS = {
+    "female": "female",
+    "feminine": "female",
+    "woman": "female",
+    "male": "male",
+    "masculine": "male",
+    "man": "male",
+    "neutral": "neutral",
+    "gender_neutral": "neutral",
+    "non-binary": "neutral",
+    "nonbinary": "neutral",
+}
+
+
+def _label(value: Any) -> str:
+    """'general-american' -> 'General American'."""
+    text = str(value or "").replace("_", " ").replace("-", " ").strip()
+    return " ".join(w if w.isupper() else w.capitalize() for w in text.split())
+
+
+def _language(code: Any) -> str:
+    base = str(code or "").strip().replace("_", "-").split("-")[0].lower()
+    return {"cmn": "zh"}.get(base, base)
+
+
+def _unique(values: Any) -> list[str]:
+    seen: dict[str, None] = {}
+    for v in values:
+        if v:
+            seen.setdefault(str(v), None)
+    return list(seen)
+
+
+def _voice(
+    voice_id: Any,
+    name: Any = None,
+    *,
+    tagline: Any = "",
+    description: Any = "",
+    gender: Any = "",
+    languages: Any = (),
+    accents: Any = (),
+    tags: Any = (),
+    owned: bool = False,
+) -> dict[str, Any]:
+    return {
+        "id": str(voice_id),
+        "name": str(name or voice_id),
+        "tagline": str(tagline or "").strip()[:1].upper() + str(tagline or "").strip()[1:],
+        "description": str(description or "").strip(),
+        "gender": GENDERS.get(str(gender or "").strip().lower(), ""),
+        "languages": _unique(_language(c) for c in languages),
+        "accents": _unique(_label(a) for a in accents),
+        "tags": _unique(_label(t) for t in tags),
+        "owned": owned,
+    }
 
 
 def kokoro_voice_names() -> list[str]:
@@ -140,7 +203,7 @@ async def _custom_test(choice: SpeechChoice, http: httpx.AsyncClient) -> str:
     return f"Reachable; model {choice.model} is available" if ids else "Reachable"
 
 
-async def _custom_voices(choice: SpeechChoice) -> list[dict[str, str]]:
+async def _custom_voices(choice: SpeechChoice) -> list[dict[str, Any]]:
     async with httpx.AsyncClient(timeout=TIMEOUT) as http:
         try:
             r = await http.get(_custom_url(choice, "audio/voices"), headers=_custom_headers(choice))
@@ -148,21 +211,25 @@ async def _custom_voices(choice: SpeechChoice) -> list[dict[str, str]]:
                 body = r.json()
                 items = body.get("voices", body.get("data", [])) if isinstance(body, dict) else body
                 found = [
-                    {"id": v, "name": v, "description": ""}
+                    _voice(v, v)
                     if isinstance(v, str)
-                    else {
-                        "id": v.get("id") or v.get("voice_id") or v.get("name"),
-                        "name": v.get("name") or v.get("id"),
-                        "description": "",
-                    }
+                    else _voice(
+                        v.get("id") or v.get("voice_id") or v.get("name"),
+                        v.get("name") or v.get("id"),
+                        description=v.get("description"),
+                        gender=v.get("gender"),
+                        languages=v.get("languages") or [v.get("language")],
+                        accents=[v.get("accent")],
+                        tags=v.get("tags") or [],
+                    )
                     for v in items or []
+                    if isinstance(v, str) or v.get("id") or v.get("voice_id") or v.get("name")
                 ]
-                found = [v for v in found if v["id"]]
                 if found:
                     return found
         except (httpx.HTTPError, ValueError):
             pass
-    return [{"id": v, "name": v.capitalize(), "description": "OpenAI standard voice"} for v in OPENAI_VOICES]
+    return [_voice(v, v.capitalize(), description="OpenAI standard voice") for v in OPENAI_VOICES]
 
 
 async def _custom_preview(choice: SpeechChoice, text: str, voice: str | None, rate: float) -> tuple[bytes, str]:
@@ -245,11 +312,11 @@ DEEPGRAM_VOICES = [
 ]
 
 
-async def _deepgram_voices(key: str, http: httpx.AsyncClient) -> list[dict[str, str]]:
+async def _deepgram_voices(key: str, http: httpx.AsyncClient) -> list[dict[str, Any]]:
     r = await http.get(f"{DEEPGRAM}/v1/models", headers={"Authorization": f"Token {key}"})
     if r.status_code in (401, 403):
         raise _http_error("Deepgram", r)
-    found: list[dict[str, str]] = []
+    found: list[dict[str, Any]] = []
     if r.status_code < 400:
         try:
             for m in r.json().get("tts", []):
@@ -257,24 +324,98 @@ async def _deepgram_voices(key: str, http: httpx.AsyncClient) -> list[dict[str, 
                 if not voice_id or not str(m.get("architecture", "")).startswith("aura"):
                     continue
                 meta = m.get("metadata") or {}
-                tags = [t for t in meta.get("tags", []) if t in ("feminine", "masculine")]
-                languages = ", ".join(m.get("languages", [])[:2])
-                description = ", ".join(x for x in [meta.get("accent"), *tags, languages] if x)
+                tags = [str(t) for t in meta.get("tags") or []]
+                gender = next((t for t in tags if t in ("feminine", "masculine")), "")
                 found.append(
-                    {"id": voice_id, "name": str(m.get("name", voice_id)).capitalize(), "description": description}
+                    _voice(
+                        voice_id,
+                        str(m.get("name", voice_id)).capitalize(),
+                        gender=gender,
+                        languages=m.get("languages") or [],
+                        accents=[meta.get("accent")],
+                        tags=[meta.get("age"), *(t for t in tags if t != gender), *(meta.get("use_cases") or [])],
+                    )
                 )
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, TypeError):
             found = []
     if found:
-        unique: dict[str, dict[str, str]] = {}
+        unique: dict[str, dict[str, Any]] = {}
         for v in found:  # Deepgram lists each voice once per version: keep the first
             unique.setdefault(v["id"], v)
         return sorted(unique.values(), key=lambda v: (not v["id"].startswith("aura-2"), v["id"]))
-    return [{"id": i, "name": n, "description": d} for i, n, d in DEEPGRAM_VOICES]
+    voices = []
+    for voice_id, name, description in DEEPGRAM_VOICES:
+        language, gender = description.split(", ")
+        accent = language.removesuffix(" English") if language.endswith(" English") else ""
+        voices.append(_voice(voice_id, name, gender=gender, languages=[voice_id.rsplit("-", 1)[-1]], accents=[accent]))
+    return voices
+
+
+def _cartesia_voice(v: dict[str, Any]) -> dict[str, Any]:
+    accents = [a for a in v.get("accents") or [] if isinstance(a, dict)]
+    return _voice(
+        v["id"],
+        v.get("name"),
+        tagline=v.get("tagline"),
+        description=v.get("description"),
+        gender=v.get("gender"),
+        languages=[*(a.get("locale") for a in accents), v.get("language")],
+        accents=[a.get("accent") for a in accents],
+        tags=["Pro"] if v.get("is_pro") else [],
+        owned=bool(v.get("is_owner")),
+    )
+
+
+async def _cartesia_voices(key: str, http: httpx.AsyncClient) -> list[dict[str, Any]]:
+    """Every voice the key can use, a page of 100 at a time. Falls back to the older, single-page list."""
+    found: list[dict[str, Any]] = []
+    params: dict[str, Any] = {"limit": 100}
+    headers = {"Authorization": f"Bearer {key}", "Cartesia-Version": CARTESIA_VOICES_VERSION}
+    try:
+        while len(found) < MAX_VOICES:
+            r = await http.get(f"{CARTESIA}/voices", params=params, headers=headers)
+            if r.status_code >= 400:  # on the first page, the older request below reports a bad key
+                break
+            body = r.json()
+            items = [v for v in body.get("data") or [] if isinstance(v, dict) and v.get("id")]
+            found.extend(_cartesia_voice(v) for v in items)
+            if not body.get("has_more") or not items:
+                break
+            params = {"limit": 100, "starting_after": items[-1]["id"]}
+    except (httpx.HTTPError, ValueError, AttributeError):
+        pass  # keep the pages already read
+    if found:
+        return found[:MAX_VOICES]
+    r = await http.get(
+        f"{CARTESIA}/voices",
+        params={"limit": 100},
+        headers={"X-API-Key": key, "Cartesia-Version": CARTESIA_VERSION},
+    )
+    if r.status_code >= 400:
+        raise _http_error("Cartesia", r)
+    body = r.json()
+    items = body.get("data", []) if isinstance(body, dict) else body
+    return [_cartesia_voice(v) for v in items if isinstance(v, dict) and v.get("id")]
+
+
+def _elevenlabs_voice(v: dict[str, Any]) -> dict[str, Any]:
+    labels = v.get("labels") or {}
+    verified = [x for x in v.get("verified_languages") or [] if isinstance(x, dict)]
+    return _voice(
+        v["voice_id"],
+        v.get("name"),
+        tagline=labels.get("description") or labels.get("descriptive"),
+        description=v.get("description"),
+        gender=labels.get("gender"),
+        languages=[*(x.get("language") for x in verified), labels.get("language")],
+        accents=[labels.get("accent"), *(x.get("accent") for x in verified)],
+        tags=[labels.get("age"), labels.get("use_case"), v.get("category") if v.get("category") != "premade" else None],
+        owned=v.get("category") in ("cloned", "generated", "professional"),
+    )
 
 
 # -- Voices ----------------------------------------------------------------------------------------------
-async def voices(choice: SpeechChoice) -> list[dict[str, str]]:
+async def voices(choice: SpeechChoice) -> list[dict[str, Any]]:
     if SPEECH_KINDS.get(choice.kind) != "tts":
         raise SpeechAdminError(f"{choice.kind} is speech-to-text: it has no voices")
     if choice.kind in CUSTOM_KINDS:
@@ -282,11 +423,13 @@ async def voices(choice: SpeechChoice) -> list[dict[str, str]]:
     if choice.kind == "kokoro":
         names = await asyncio.to_thread(kokoro_voice_names)
         return [
-            {
-                "id": n,
-                "name": n.split("_", 1)[-1].capitalize(),
-                "description": f"{KOKORO_ACCENTS.get(n[:1], '')} {'female' if n[1:2] == 'f' else 'male'}".strip(),
-            }
+            _voice(
+                n,
+                n.split("_", 1)[-1].capitalize(),
+                gender="female" if n[1:2] == "f" else "male",
+                languages=[KOKORO_LANGUAGES.get(n[:1], "")],
+                accents=[KOKORO_ACCENTS.get(n[:1], "")],
+            )
             for n in names
         ]
     key = _need_key(choice)
@@ -294,29 +437,11 @@ async def voices(choice: SpeechChoice) -> list[dict[str, str]]:
         if choice.kind == "deepgram_tts":
             return await _deepgram_voices(key, http)
         if choice.kind == "cartesia":
-            r = await http.get(
-                f"{CARTESIA}/voices",
-                params={"limit": 100},
-                headers={"X-API-Key": key, "Cartesia-Version": CARTESIA_VERSION},
-            )
-            if r.status_code >= 400:
-                raise _http_error("Cartesia", r)
-            body = r.json()
-            items = body.get("data", []) if isinstance(body, dict) else body
-            return [
-                {"id": v["id"], "name": v.get("name", v["id"]), "description": v.get("language") or ""} for v in items
-            ]
+            return await _cartesia_voices(key, http)
         r = await http.get(f"{ELEVENLABS}/v1/voices", headers={"xi-api-key": key})
         if r.status_code >= 400:
             raise _http_error("ElevenLabs", r)
-        return [
-            {
-                "id": v["voice_id"],
-                "name": v.get("name", v["voice_id"]),
-                "description": ", ".join(str(x) for x in (v.get("labels") or {}).values() if x),
-            }
-            for v in r.json().get("voices", [])
-        ]
+        return [_elevenlabs_voice(v) for v in r.json().get("voices", []) if isinstance(v, dict) and v.get("voice_id")]
 
 
 # -- Preview ---------------------------------------------------------------------------------------------

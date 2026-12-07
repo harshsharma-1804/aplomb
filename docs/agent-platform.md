@@ -190,7 +190,10 @@ Import a `browser_voice` entitlement. Add STT and TTS drivers and their vault cr
 In **Agent Registry → Overview**, add the languages the agent speaks and set the default. In
 **Voice → Speech**, select a language to assign its STT provider, recognition locale, TTS provider, and voice.
 Model settings can inherit the tenant provider's model. Preview voices in the editor using the draft speaking
-rate and pronunciation rules. A language needs active providers and a configured voice to be spoken on calls.
+rate and pronunciation rules. **Browse voices** opens the provider's whole voice list: search it, filter by gender,
+language, accent and tag (whatever the provider reports; Cartesia gives gender and accents, ElevenLabs and Deepgram
+also give tags), and press play on any voice to hear it say the sample phrase, without choosing it first. A voice ID can
+still be typed in. A language needs active providers and a configured voice to be spoken on calls.
 
 There is no language picker in the widget: with more than one language, the agent asks first, before saying
 anything else. The opening is only "Which language would you like to continue in: English or বাংলা?" (in chat,

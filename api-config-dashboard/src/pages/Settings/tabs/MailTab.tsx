@@ -1,6 +1,7 @@
 import { Plus, Trash2, Pencil } from "lucide-react";
 import { PageHeaderActions } from "../../../components/PageSave";
 import { CollectionHead } from "../../../components/CollectionHead";
+import { SecretPicker } from "../../../components/SecretPicker";
 import { useState, useEffect } from "react";
 import { api } from "../../../api/client";
 import type { ListResult, Secret, MailSender, MailRoute } from "../../../api/types";
@@ -190,11 +191,9 @@ function SenderModal({ sender, secrets, onClose, onDone }: {
           </Field>
         </div>
         <Field label="Username" hint="Usually the sending email address"><input style={inputStyle} value={form.username} onChange={set("username")} placeholder="notifications@yourdomain.com" /></Field>
-        <Field label="Password (from vault)" hint={sender?.password_set ? "A password is stored. Pick a different secret to replace it." : "Create the secret under Admin → Secrets, then pick it here."}>
-          <select style={inputStyle} value={form.password_ref} onChange={set("password_ref")}>
-            <option value="">{sender?.password_set ? "— keep stored password —" : "— none —"}</option>
-            {secrets.map(s => <option key={s._id} value={s._id}>🔒 {s.name}</option>)}
-          </select>
+        <Field label="Password" hint={sender?.password_set ? "A password is stored. Pick a different secret to replace it." : "Pick a secret from Tenant Settings → Secrets."}>
+          <SecretPicker secrets={secrets} label="Password" value={form.password_ref} emptyLabel={sender?.password_set ? "Keep the stored password" : "None"}
+            onChange={next => setForm(f => ({ ...f, password_ref: next }))} />
         </Field>
         <Field label="From address"><input type="email" style={inputStyle} value={form.from_address} onChange={set("from_address")} placeholder="notifications@yourdomain.com" required /></Field>
         <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, margin: "8px 0", cursor: "pointer" }}>

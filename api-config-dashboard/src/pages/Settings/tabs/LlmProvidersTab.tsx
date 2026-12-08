@@ -5,13 +5,14 @@ import type { AiProvider } from "../../../api/types";
 import { Badge, Btn, Card, Confirm, ErrorBanner, Field, Spinner, Table, inputStyle } from "../../../components";
 import { PageHeaderActions } from "../../../components/PageSave";
 import { CollectionHead } from "../../../components/CollectionHead";
+import { SecretPicker, type PickableSecret } from "../../../components/SecretPicker";
 import { useSession } from "../../../auth/SessionContext";
 import { ProviderModelField, providerOrigin } from "./ProviderModelField";
 import type { ProviderTest } from "./ProviderTestFeedback";
 import { NO_PROVIDER_AUTH, ProviderEditor } from "./ProviderEditor";
 
 const path = "/__config/admin/ai/providers";
-interface VaultSecret { _id: string; name: string }
+type VaultSecret = PickableSecret;
 type Draft = { id: string; name: string; base_url: string; model: string; secret_id: string | null };
 const emptyDraft: Draft = { id: "", name: "", base_url: "", model: "", secret_id: "" };
 const LLM_PRESETS = [
@@ -182,12 +183,9 @@ function AiProviderEditor({ initial, secrets, onClose, onSave }: {
       </Field>
     </div>
     <Field label="API key" hint="Choose a key from Tenant Settings → Secrets.">
-      <select className="ui-select" required disabled={disabled} value={draft.secret_id ?? NO_PROVIDER_AUTH}
-        onChange={event => update({ secret_id: event.target.value === NO_PROVIDER_AUTH ? null : event.target.value })}>
-        <option value="">Choose a vault secret</option>
-        {secrets.map(secret => <option key={secret._id} value={secret._id}>{secret.name}</option>)}
-        <option value={NO_PROVIDER_AUTH}>No authentication</option>
-      </select>
+      <SecretPicker secrets={secrets} label="API key" required disabled={disabled} value={draft.secret_id ?? NO_PROVIDER_AUTH}
+        extra={[{ value: NO_PROVIDER_AUTH, label: "No authentication" }]}
+        onChange={next => update({ secret_id: next === NO_PROVIDER_AUTH ? null : next })} />
     </Field>
     <ProviderModelField path={`${path}/models`} value={draft.model} disabled={disabled} maxLength={240}
       discovery={providerOrigin(committedBase) && committedBase === draft.base_url.trim() && draft.secret_id !== ""

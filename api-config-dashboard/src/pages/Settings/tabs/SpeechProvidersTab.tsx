@@ -6,6 +6,7 @@ import { ProviderModelField, providerOrigin } from "./ProviderModelField";
 import type { ProviderTest } from "./ProviderTestFeedback";
 import { NO_PROVIDER_AUTH, ProviderEditor } from "./ProviderEditor";
 import { Badge, Btn, Card, ErrorBanner, Field, SectionHead, Spinner, inputStyle } from "../../../components";
+import { SecretPicker, type PickableSecret } from "../../../components/SecretPicker";
 
 const DRIVERS = {
   stt: [["openai_stt", "Custom OpenAI-compatible"], ["deepgram", "Deepgram"], ["whisper", "Whisper (Relay runtime)"]],
@@ -31,7 +32,7 @@ const SERVICE_HINTS: Record<string, string> = {
   deepgram_tts: "Hosted Aura voices.",
   kokoro: "Speech synthesis runs on your Relay runtime.",
 };
-interface VaultSecret { _id: string; name: string }
+type VaultSecret = PickableSecret;
 
 export function SpeechProvidersTab({ kind }: { kind: SpeechProvider["kind"] }) {
   const service = kind === "stt" ? "speech-to-text" : "text-to-speech";
@@ -178,12 +179,9 @@ export function SpeechProvidersTab({ kind }: { kind: SpeechProvider["kind"] }) {
         </Field>
       </div>}
       {(custom || hosted) && <Field label="API key" hint="Choose a key from Tenant Settings → Secrets.">
-        <select className="ui-select" disabled={busy || testing} required value={draft.secret_id ?? (custom ? NO_PROVIDER_AUTH : "")}
-          onChange={event => change({ ...draft, secret_id: event.target.value === NO_PROVIDER_AUTH ? null : event.target.value })}>
-          <option value="">Choose a vault secret</option>
-          {secrets.map(secret => <option key={secret._id} value={secret._id}>{secret.name}</option>)}
-          {custom && <option value={NO_PROVIDER_AUTH}>No authentication</option>}
-        </select>
+        <SecretPicker secrets={secrets} label="API key" disabled={busy || testing} required value={draft.secret_id ?? (custom ? NO_PROVIDER_AUTH : "")}
+          extra={custom ? [{ value: NO_PROVIDER_AUTH, label: "No authentication" }] : []}
+          onChange={next => change({ ...draft, secret_id: next === NO_PROVIDER_AUTH ? null : next })} />
       </Field>}
       <ProviderModelField path={`${path}/models`} value={draft.model} disabled={busy || testing} maxLength={120}
         discovery={(custom && providerOrigin(committedBase) && draft.base_url.trim() === committedBase && draft.secret_id !== "") || (hosted && draft.secret_id)

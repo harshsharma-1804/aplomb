@@ -326,7 +326,7 @@ export function UpstreamTab({ appId, endpoint, app, onSaved }: Props) {
             </div>
             {authType !== "none" && authType !== "forward_cookie" && (
               <div style={{ padding: 12, background: "var(--warning-background)", borderRadius: C.radius, border: "1px solid var(--warning)", fontSize: 12, color: "var(--warning)", marginBottom: 12 }}>
-                API key and Bearer token values are stored as Secrets and referenced by ID. Go to <strong>Admin → Secrets</strong> to create or rotate values.
+                API key and Bearer token values are stored as Secrets and referenced by ID. Go to <strong>Tenant Settings → Secrets</strong> to create or rotate values.
               </div>
             )}
           </div>

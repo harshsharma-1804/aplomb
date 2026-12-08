@@ -1,6 +1,7 @@
 import { Plus } from "lucide-react";
 import { PageHeaderActions } from "../../components/PageSave";
 import { CollectionHead } from "../../components/CollectionHead";
+import { SecretPicker } from "../../components/SecretPicker";
 import { useState, useEffect } from "react";
 import { api } from "../../api/client";
 import type { IdentityProvider, ListResult, Secret } from "../../api/types";
@@ -144,11 +145,9 @@ function ProviderModal({ provider, onClose, onDone, secrets }: {
             Register the callback URL <code>{`{aplomb-url}{base_path}/auth/callback/{providerId}`}</code> at the provider.
           </p>
           <Field label="Client ID" hint="OAuth client ID from the provider console"><input style={inputStyle} value={form.client_id} onChange={set("client_id")} placeholder="1234567890.apps.googleusercontent.com" /></Field>
-          <Field label="Client secret (from vault)" hint="Create the secret under Admin → Secrets, then pick it here. Never stored in provider config.">
-            <select style={inputStyle} value={form.client_secret_ref} onChange={set("client_secret_ref")}>
-              <option value="">— none —</option>
-              {secrets.map(s => <option key={s._id} value={s._id}>🔒 {s.name}</option>)}
-            </select>
+          <Field label="Client secret" hint="Pick a secret from Tenant Settings → Secrets. It is never stored in the provider settings.">
+            <SecretPicker secrets={secrets} label="Client secret" value={form.client_secret_ref} emptyLabel="None"
+              onChange={next => setForm(f => ({ ...f, client_secret_ref: next }))} />
           </Field>
           <Field label="Scopes" hint="Space-separated OIDC scopes"><input style={inputStyle} value={form.scopes} onChange={set("scopes")} placeholder="openid email profile" /></Field>
         </div>

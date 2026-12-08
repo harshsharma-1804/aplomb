@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import type { ListResult, Secret, VaultConnection, VaultKind } from "../../api/types";
-import { Btn, Card, Confirm, DeleteIcon, Field, Modal, Spinner, Table, inputStyle } from "../../components";
-import { CollectionHead } from "../../components/CollectionHead";
+import { Btn, Field, Modal, inputStyle } from "../../components";
+import { SecretPicker } from "../../components/SecretPicker";
 import "./secrets.css";
 
 const BASE = "/__config/admin/vaults";
@@ -26,48 +26,11 @@ export const VAULT_KINDS: Record<VaultKind, { label: string; path: string; pathH
 };
 
 /** Where a connection points, for the list. */
-function target(vault: VaultConnection) {
+export function target(vault: VaultConnection) {
   const config = vault.config;
   if (vault.kind === "aws") return `Region ${String(config.region ?? "")}`;
   const raw = String(vault.kind === "hashicorp" ? config.address ?? "" : config.url ?? "");
   try { return new URL(raw.replace(/{path}/g, "p").replace(/{key}/g, "k")).host; } catch { return raw; }
-}
-
-/** The vault connections on the Secrets page's Vault tab. Adding one is started by the page. */
-export function VaultConnectionsCard({ vaults, loading, onAdd, onChanged }: {
-  vaults: VaultConnection[]; loading: boolean; onAdd: () => void; onChanged: () => void;
-}) {
-  const [query, setQuery] = useState("");
-  const [editing, setEditing] = useState<VaultConnection | null>(null);
-  const [deleting, setDeleting] = useState<VaultConnection | null>(null);
-
-  const cols = [
-    { key: "name", label: "Name" },
-    { key: "kind", label: "Type", render: (v: unknown) => VAULT_KINDS[v as VaultKind]?.label ?? String(v) },
-    { key: "config", label: "Where", render: (_: unknown, row: Record<string, unknown>) => <span className="ui-mono">{target(row as unknown as VaultConnection)}</span> },
-    { key: "credential_name", label: "Opened with", render: (v: unknown) => v ? <span className="ui-mono">{String(v)}</span> : <span className="ui-muted">No credential</span> },
-    { key: "secrets_count", label: "Secrets", render: (v: unknown) => String(v ?? 0) },
-    { key: "_id", label: "", render: (_: unknown, row: Record<string, unknown>) => <div className="ui-row" style={{ gap: 6 }}>
-      <Btn size="sm" variant="ghost" onClick={() => setEditing(row as unknown as VaultConnection)}>Edit</Btn>
-      <DeleteIcon onClick={() => setDeleting(row as unknown as VaultConnection)} label={`Delete vault connection ${row.name}`} />
-    </div> },
-  ];
-  const shown = vaults.filter(vault => `${vault.name} ${VAULT_KINDS[vault.kind]?.label} ${target(vault)}`.toLowerCase().includes(query.toLowerCase()));
-
-  return <>
-    <Card>
-      <CollectionHead count={vaults.length} noun="vault connections" query={query} onQuery={setQuery} onRefresh={onChanged} />
-      {loading ? <Spinner /> : !vaults.length
-        ? <div className="ui-empty"><strong>Keep keys in your own vault</strong>
-            <span>Connect HashiCorp Vault, AWS Secrets Manager or any vault with an HTTP API. Then add vault secrets that read their value from it; Aplomb keeps the value in memory only.</span>
-            <Btn variant="secondary" size="sm" onClick={onAdd}>Add vault connection</Btn></div>
-        : <Table cols={cols as Parameters<typeof Table>[0]["cols"]} rows={shown as unknown as Record<string, unknown>[]} />}
-    </Card>
-    {editing && <VaultFormModal vault={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onChanged(); }} />}
-    {deleting && <Confirm danger message={`Delete the vault connection "${deleting.name}"?`}
-      onConfirm={async () => { try { await api.del(`${BASE}/${deleting._id}`); } catch { /* shown as a toast */ } setDeleting(null); onChanged(); }}
-      onCancel={() => setDeleting(null)} />}
-  </>;
 }
 
 const text = (value: unknown, fallback = "") => typeof value === "string" ? value : fallback;
@@ -166,10 +129,8 @@ export function VaultFormModal({ vault, onClose, onSaved }: { vault: VaultConnec
       </>}
 
       <Field label={credentialLabel} hint="Choose a secret stored in Aplomb. Add it on the Aplomb secrets tab first.">
-        <select style={inputStyle} value={credential} onChange={e => { setCredential(e.target.value); setResult(null); }} required={kind !== "http"}>
-          <option value="">{kind === "http" ? "None" : "Choose a secret"}</option>
-          {secrets.map(secret => <option key={secret._id} value={secret._id}>{secret.name}</option>)}
-        </select>
+        <SecretPicker secrets={secrets} label={credentialLabel} value={credential} required={kind !== "http"} emptyLabel={kind === "http" ? "None" : undefined}
+          onChange={next => { setCredential(next); setResult(null); }} />
       </Field>
 
       <fieldset className="app-vault-test">

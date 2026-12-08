@@ -329,8 +329,8 @@ New providers start active. Use the provider list to activate or deactivate an e
 ## Keep secrets in your own vault
 
 **Settings → Secrets** has two tabs. **Aplomb secrets** are encrypted and stored in Aplomb.
-**Vault secrets** read their value from a vault you already run, and that tab also lists your
-vault connections. Select **Add vault connection** to connect:
+**Vault secrets** read their value from a vault you already run: that tab shows one card per
+vault connection, with the secrets that read from it. Select **Add vault connection** to connect:
 
 - **HashiCorp Vault**: the address, KV version 1 or 2, the mount, and either a token or an
   AppRole role ID with its secret ID. Vault Enterprise namespaces are supported.
@@ -345,10 +345,14 @@ secret, so it stays encrypted; it can't come from another vault. The vault's hos
 the **Host Allowlist**. **Test by reading one secret** checks the settings before you save
 them, and only reports the length of what it read.
 
-Then select **Add vault secret**, pick the connection, and give the path and, when the entry
+Then select **Add secret** on the connection's card and give the path and, when the entry
 holds several values, the key. Aplomb reads the value once to check it, then keeps it in
 memory only, never on disk. It reads it again every few minutes; if the vault is unreachable,
 the last value keeps working for up to an hour. The **Value** column shows whether each vault
 secret is loaded, and **Check** reads it again now. Rotate the value in the vault itself; use
 **Change path** to point the secret somewhere else. A vault connection can't be deleted while
 secrets read from it, and neither can the secret that opens it.
+
+Wherever the console asks you to choose a secret (provider API keys, mail passwords, client
+secrets, database passwords, variables), the list can be searched by name, description, vault
+or path, and is grouped into secrets stored in Aplomb and secrets from each vault connection.

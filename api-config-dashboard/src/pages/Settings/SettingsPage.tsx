@@ -1,4 +1,4 @@
-import { Building2, Globe, Link, KeyRound, Mail, Lock, Bot, Users, Palette, Monitor, Moon, Sun, FileCheck, ArrowRight, Mic, Volume2, Vault, type LucideIcon } from "lucide-react";
+import { Building2, Globe, Link, KeyRound, Mail, Lock, Bot, Users, Palette, Monitor, Moon, Sun, FileCheck, ArrowRight, Mic, Volume2, type LucideIcon } from "lucide-react";
 import { DetailBackLink } from "../../components/DetailBackLink";
 import { useTheme } from "../../theme/ThemeContext";
 import { Card, SectionHead, Btn } from "../../components";
@@ -11,7 +11,6 @@ import { OrganizationTab } from "./tabs/OrganizationTab";
 import { HostAllowlistTab } from "./tabs/HostAllowlistTab";
 import { IdentityProvidersTab } from "./tabs/IdentityProvidersTab";
 import { SecretsTab } from "./tabs/SecretsTab";
-import { VaultsTab } from "./tabs/VaultsTab";
 import { UsersTab } from "./tabs/UsersTab";
 import { AllowedOriginsTab } from "./tabs/AllowedOriginsTab";
 import { LicenseTab } from "./tabs/LicenseTab";
@@ -27,7 +26,6 @@ const TABS = [
   { key: "identity-providers", label: "Identity Providers",  icon: KeyRound, adminOnly: true  },
   { key: "mail",               label: "Mail (SMTP)",         icon: Mail, adminOnly: true  },
   { key: "secrets",            label: "Secrets",             icon: Lock, adminOnly: true  },
-  { key: "vaults",             label: "Vaults",              icon: Vault, adminOnly: true  },
   { key: "ai",                 label: "AI Providers",            icon: Bot, adminOnly: true  },
   { key: "license", label: "License & usage", icon: FileCheck, adminOnly: true },
   { key: "users",              label: "Users",               icon: Users, adminOnly: true  },
@@ -40,8 +38,7 @@ const DESCRIPTIONS: Record<string,string> = {
   "allowed-origins":"Web origins allowed to call the runtime API.",
   "identity-providers":"OIDC issuers and client credentials for sign-in.",
   mail:"SMTP senders, delivery routing, and phone verification.",
-  secrets:"Encrypted credentials referenced by upstream services.",
-  vaults:"Outside secret stores, such as HashiCorp Vault or AWS Secrets Manager, that secrets can be read from.",
+  secrets:"Credentials kept in Aplomb, and secrets read from your own vault.",
   ai:"Manage the language models and speech services available to agents.",
   license:"Import a self-hosted license and view monthly usage.",
   users:"Manage dashboard administrators and their access.",
@@ -76,6 +73,7 @@ export function SettingsPage() {
   ]);
 
   if (tab === "speech") return <Navigate to="/settings/ai" replace />;
+  if (tab === "vaults") return <Navigate to="/settings/secrets?tab=vault" replace />;
   if (provider && !aiSection) return <Navigate to={activeTab ? `/settings/${activeTab}` : "/settings"} replace />;
 
   const visibleTabs = TABS.filter(t => !t.adminOnly || can("manage:users"));
@@ -99,7 +97,6 @@ export function SettingsPage() {
           {activeTab === "identity-providers" && <IdentityProvidersTab />}
           {activeTab === "mail"               && <MailTab />}
           {activeTab === "secrets"            && <SecretsTab />}
-          {activeTab === "vaults"             && <VaultsTab />}
           {activeTab === "ai" && !aiSection && <div className="ui-cardgrid app-settings-hub">
             {AI_SECTIONS.map(section => <SettingsTile key={section.key} label={section.label} description={section.description} icon={section.icon}
               onClick={() => navigate(`/settings/ai/${section.key}`)} />)}

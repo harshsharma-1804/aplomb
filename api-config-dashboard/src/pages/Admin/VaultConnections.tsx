@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react";
-import { Plus } from "lucide-react";
-import { api } from "../../../api/client";
-import type { ListResult, Secret, VaultConnection, VaultKind } from "../../../api/types";
-import { Btn, Card, Confirm, DeleteIcon, ErrorBanner, Field, Modal, Spinner, Table, inputStyle } from "../../../components";
-import { CollectionHead } from "../../../components/CollectionHead";
-import { PageHeaderActions } from "../../../components/PageSave";
-import "./vaults.css";
+import { api } from "../../api/client";
+import type { ListResult, Secret, VaultConnection, VaultKind } from "../../api/types";
+import { Btn, Card, Confirm, DeleteIcon, Field, Modal, Spinner, Table, inputStyle } from "../../components";
+import { CollectionHead } from "../../components/CollectionHead";
+import "./secrets.css";
 
 const BASE = "/__config/admin/vaults";
 
@@ -35,20 +33,13 @@ function target(vault: VaultConnection) {
   try { return new URL(raw.replace(/{path}/g, "p").replace(/{key}/g, "k")).host; } catch { return raw; }
 }
 
-export function VaultsTab() {
-  const [vaults, setVaults] = useState<VaultConnection[]>([]);
+/** The vault connections on the Secrets page's Vault tab. Adding one is started by the page. */
+export function VaultConnectionsCard({ vaults, loading, onAdd, onChanged }: {
+  vaults: VaultConnection[]; loading: boolean; onAdd: () => void; onChanged: () => void;
+}) {
   const [query, setQuery] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [editing, setEditing] = useState<VaultConnection | "new" | null>(null);
+  const [editing, setEditing] = useState<VaultConnection | null>(null);
   const [deleting, setDeleting] = useState<VaultConnection | null>(null);
-
-  async function load() {
-    setLoading(true);
-    try { setVaults((await api.get<ListResult<VaultConnection>>(BASE)).results); }
-    catch (e) { setError(String(e)); } finally { setLoading(false); }
-  }
-  useEffect(() => { void load(); }, []);
 
   const cols = [
     { key: "name", label: "Name" },
@@ -63,27 +54,25 @@ export function VaultsTab() {
   ];
   const shown = vaults.filter(vault => `${vault.name} ${VAULT_KINDS[vault.kind]?.label} ${target(vault)}`.toLowerCase().includes(query.toLowerCase()));
 
-  return <div>
-    <PageHeaderActions><Btn onClick={() => setEditing("new")}><Plus />Add vault connection</Btn></PageHeaderActions>
-    {error && <ErrorBanner message={error} />}
+  return <>
     <Card>
-      <CollectionHead count={vaults.length} noun="vault connections" query={query} onQuery={setQuery} onRefresh={load} />
+      <CollectionHead count={vaults.length} noun="vault connections" query={query} onQuery={setQuery} onRefresh={onChanged} />
       {loading ? <Spinner /> : !vaults.length
         ? <div className="ui-empty"><strong>Keep keys in your own vault</strong>
-            <span>Connect HashiCorp Vault, AWS Secrets Manager or any vault with an HTTP API. Then add secrets under Secrets that read their value from it; Aplomb keeps the value in memory only.</span>
-            <Btn variant="secondary" size="sm" onClick={() => setEditing("new")}>Add vault connection</Btn></div>
+            <span>Connect HashiCorp Vault, AWS Secrets Manager or any vault with an HTTP API. Then add vault secrets that read their value from it; Aplomb keeps the value in memory only.</span>
+            <Btn variant="secondary" size="sm" onClick={onAdd}>Add vault connection</Btn></div>
         : <Table cols={cols as Parameters<typeof Table>[0]["cols"]} rows={shown as unknown as Record<string, unknown>[]} />}
     </Card>
-    {editing && <VaultFormModal vault={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void load(); }} />}
+    {editing && <VaultFormModal vault={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onChanged(); }} />}
     {deleting && <Confirm danger message={`Delete the vault connection "${deleting.name}"?`}
-      onConfirm={async () => { try { await api.del(`${BASE}/${deleting._id}`); } catch { /* shown as a toast */ } setDeleting(null); void load(); }}
+      onConfirm={async () => { try { await api.del(`${BASE}/${deleting._id}`); } catch { /* shown as a toast */ } setDeleting(null); onChanged(); }}
       onCancel={() => setDeleting(null)} />}
-  </div>;
+  </>;
 }
 
 const text = (value: unknown, fallback = "") => typeof value === "string" ? value : fallback;
 
-function VaultFormModal({ vault, onClose, onSaved }: { vault: VaultConnection | null; onClose: () => void; onSaved: () => void }) {
+export function VaultFormModal({ vault, onClose, onSaved }: { vault: VaultConnection | null; onClose: () => void; onSaved: () => void }) {
   const [kind, setKind] = useState<VaultKind>(vault?.kind ?? "hashicorp");
   const [name, setName] = useState(vault?.name ?? "");
   const [config, setConfig] = useState<Record<string, unknown>>(vault?.config ?? {});
@@ -176,7 +165,7 @@ function VaultFormModal({ vault, onClose, onSaved }: { vault: VaultConnection | 
         </div>
       </>}
 
-      <Field label={credentialLabel} hint="Choose a secret stored in Aplomb. Add it under Secrets first.">
+      <Field label={credentialLabel} hint="Choose a secret stored in Aplomb. Add it on the Aplomb secrets tab first.">
         <select style={inputStyle} value={credential} onChange={e => { setCredential(e.target.value); setResult(null); }} required={kind !== "http"}>
           <option value="">{kind === "http" ? "None" : "Choose a secret"}</option>
           {secrets.map(secret => <option key={secret._id} value={secret._id}>{secret.name}</option>)}

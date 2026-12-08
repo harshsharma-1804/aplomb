@@ -71,7 +71,7 @@ export function SecretPicker({ secrets, value, onChange, placeholder = "Choose a
     ].filter(o => matches(o.label));
     return [
       ...(none.length ? [{ label: "", options: none }] : []),
-      ...(own.length ? [{ label: "Stored in Aplomb", options: own.map(s => ({ value: s._id, label: s.name, detail: s.description || undefined })) }] : []),
+      ...(own.length ? [{ label: "Stored in Aplomb", options: own.map(s => ({ value: s._id, label: s.name })) }] : []),
       ...[...byVault.values()].sort((a, b) => a.name.localeCompare(b.name)).map(g => ({ label: `From ${g.name}`, options: g.options })),
     ];
   }, [secrets, query, emptyLabel, extra]);

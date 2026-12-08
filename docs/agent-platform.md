@@ -325,3 +325,29 @@ Deepgram uses the projects visible to the key where allowed and labels the publi
 
 When adding a provider, choose a **Service** to fill in its endpoint and available defaults.
 New providers start active. Use the provider list to activate or deactivate an entry.
+
+## Keep secrets in your own vault
+
+Secrets can stay in a vault you already run instead of in Aplomb. In **Settings → Vaults**,
+add a connection:
+
+- **HashiCorp Vault**: the address, KV version 1 or 2, the mount, and either a token or an
+  AppRole role ID with its secret ID. Vault Enterprise namespaces are supported.
+- **AWS Secrets Manager**: the region and an access key ID. The secret access key is signed
+  into each request; Aplomb doesn't need the AWS SDK.
+- **Other vault (HTTP API)**: a URL containing `{path}` (and optionally `{key}`), the header
+  that carries the credential and its prefix, and where the value sits in the JSON answer.
+  A plain-text answer is used as it is.
+
+The credential that opens a vault (token, secret ID, or secret access key) is itself a secret
+stored in Aplomb, so it stays encrypted; it can't come from another vault. The vault's host
+must be on the **Host Allowlist**. **Test by reading one secret** checks the settings before
+you save them, and only reports the length of what it read.
+
+Then, in **Secrets → Add secret**, choose **In a vault**, pick the connection, and give the
+path and, when the entry holds several values, the key. Aplomb reads the value once to check
+it, then keeps it in memory only, never on disk. It reads it again every few minutes; if the
+vault is unreachable, the last value keeps working for up to an hour. The **Value** column shows
+whether each vault secret is loaded, and **Check** reads it again now. Rotate the value in the
+vault itself; use **Change path** to point the secret somewhere else. A vault connection can't
+be deleted while secrets read from it, and neither can the secret that opens it.

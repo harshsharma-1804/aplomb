@@ -1,7 +1,7 @@
 import type { ActivityTrace } from "../activity/timing.js";
 import { loggedFetch } from "../logging/capture.js";
 import { config } from "../config/appConfig.js";
-import { resolveSecret } from "../secrets/resolver.js";
+import { resolveSecretAsync } from "../secrets/resolver.js";
 
 /**
  * Minimal OpenAI-compatible chat-completions client with tool calling.
@@ -44,9 +44,9 @@ export interface LlmProviderConfig {
  * Key is never logged, never included in LLM messages, exists in memory
  * only for the duration of the HTTP request.
  */
-export function resolveProviderKey(provider: LlmProviderConfig): string {
+export async function resolveProviderKey(provider: LlmProviderConfig): Promise<string> {
   if (!provider.secret_id) return "";   // local model — no Authorization header needed
-  return resolveSecret(provider.secret_id);
+  return resolveSecretAsync(provider.secret_id);
 }
 
 export interface LlmResponse {
@@ -73,7 +73,7 @@ export async function chatCompletion(
   observation?.signal?.addEventListener("abort", cancel, { once: true });
 
   try {
-    const apiKey = resolveProviderKey(provider);
+    const apiKey = await resolveProviderKey(provider);
     const url = `${provider.base_url.replace(/\/$/, "")}/chat/completions`;
     const res = await loggedFetch("model", url, {
       method: "POST",

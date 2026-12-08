@@ -8,7 +8,7 @@ import { identityProviderRepo } from "../db/repos/identityProviderRepo.js";
 import { appUserRepo } from "../db/repos/appUserRepo.js";
 import { resolveSessionConfig } from "../db/repos/appSessionRepo.js";
 import type { SessionConfig } from "../db/repos/appRepo.js";
-import { resolveSecret } from "../secrets/resolver.js";
+import { resolveSecretAsync } from "../secrets/resolver.js";
 import { mintSessionCookie } from "./appSessionAuth.js";
 import { getProviderJwks } from "./oidcValidate.js";
 import { jwtVerify } from "jose";
@@ -180,7 +180,7 @@ async function exchangeCode(
   codeVerifier: string,
 ): Promise<TokenResponse> {
   const { token_endpoint } = await discover(provider.issuer);
-  const clientSecret = provider.client_secret_ref ? resolveSecret(provider.client_secret_ref) : null;
+  const clientSecret = provider.client_secret_ref ? await resolveSecretAsync(provider.client_secret_ref) : null;
   const body = new URLSearchParams({
     grant_type: "authorization_code",
     code,

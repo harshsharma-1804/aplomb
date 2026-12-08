@@ -32,7 +32,8 @@ const DDL = `
   CREATE TABLE IF NOT EXISTS secrets (
     id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT DEFAULT '',
     ciphertext TEXT NOT NULL, iv TEXT NOT NULL, auth_tag TEXT NOT NULL,
-    created_by TEXT, rotated_at TEXT, last_used_at TEXT, created_at TEXT NOT NULL
+    created_by TEXT, rotated_at TEXT, last_used_at TEXT, created_at TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'aplomb', vault_id TEXT, vault_path TEXT, vault_key TEXT
   );
   CREATE TABLE IF NOT EXISTS identity_providers (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'oidc',

@@ -58,6 +58,28 @@ export const secrets = sqliteTable("secrets", {
   rotated_at:   text("rotated_at"),
   last_used_at: text("last_used_at"),
   created_at:   text("created_at").notNull(),
+  // Where the value lives. "aplomb": encrypted in the columns above.
+  // "vault": read from an outside vault connection at vault_path (and
+  // vault_key within it); the ciphertext columns stay empty.
+  source:       text("source").notNull().default("aplomb"),
+  vault_id:     text("vault_id"),
+  vault_path:   text("vault_path"),
+  vault_key:    text("vault_key"),
+});
+
+// ── vault_connections ─────────────────────────────────────────────────────────
+// Outside secret stores (HashiCorp Vault, AWS Secrets Manager, any HTTP API).
+// config holds only non-secret settings; the credential that opens the vault is
+// an Aplomb-stored secret referenced by credential_secret_id.
+export const vault_connections = sqliteTable("vault_connections", {
+  id:                   text("id").primaryKey(),
+  name:                 text("name").notNull().unique(),
+  kind:                 text("kind").notNull(),
+  config:               text("config").notNull().default("{}"),
+  credential_secret_id: text("credential_secret_id"),
+  created_by:           text("created_by"),
+  created_at:           text("created_at").notNull(),
+  updated_at:           text("updated_at").notNull(),
 });
 
 // ── identity_providers ────────────────────────────────────────────────────────
@@ -411,6 +433,7 @@ export type Session          = typeof sessions.$inferSelect;
 export type NewSession       = typeof sessions.$inferInsert;
 export type Secret           = typeof secrets.$inferSelect;
 export type NewSecret        = typeof secrets.$inferInsert;
+export type VaultConnection  = typeof vault_connections.$inferSelect;
 export type IdentityProvider    = typeof identity_providers.$inferSelect;
 export type NewIdentityProvider = typeof identity_providers.$inferInsert;
 export type HostAllowlist    = typeof host_allowlist.$inferSelect;

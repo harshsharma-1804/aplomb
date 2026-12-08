@@ -2,7 +2,7 @@ import { isHostAllowedForOrg } from "../cache/allowlistCache.js";
 import { getDb } from "../db/client.js";
 import { secretRepo } from "../db/repos/secretRepo.js";
 import { loggedFetch } from "../logging/capture.js";
-import { resolveSecret } from "../secrets/resolver.js";
+import { resolveSecretAsync } from "../secrets/resolver.js";
 import { LOCAL_SPEECH_DRIVERS, SPEECH_DRIVERS } from "./relayVoice.js";
 
 type Service = "llm" | "stt" | "tts";
@@ -116,7 +116,7 @@ export async function discoverModels(service: Service, input: unknown): Promise<
   }
 
   try {
-    const apiKey = typeof secret_id === "string" ? resolveSecret(secret_id).trim() : "";
+    const apiKey = typeof secret_id === "string" ? (await resolveSecretAsync(secret_id)).trim() : "";
     if (secret_id !== null && !apiKey) return { models: [], message: "The selected vault key is empty." };
     const signal = AbortSignal.timeout(8000);
     if (base) {

@@ -7,6 +7,7 @@ import compression from "compression";
 import { join } from "path";
 import { config } from "./config/appConfig.js";
 import { initDb, closeDb, getDb } from "./db/client.js";
+import { startVaultRefresh, stopVaultRefresh } from "./secrets/resolver.js";
 import { initAppCache, stopAppCachePolling, getAppByPath } from "./cache/appCache.js";
 import { initProviderCache, stopProviderCachePolling } from "./cache/providerCache.js";
 import { initAllowlistCache, stopAllowlistCachePolling } from "./cache/allowlistCache.js";
@@ -178,6 +179,7 @@ async function start(): Promise<void> {
   initProviderCache();
   initAllowlistCache();
   initCorsCache();
+  await startVaultRefresh();  // secrets kept in outside vaults: read now, then kept fresh
   initToolRegistry();   // AI/MCP tool catalog from AI-exposed apps (no-op when AI_ENABLED=false)
   warmJwksCache();
   initLogger();
@@ -207,6 +209,7 @@ async function start(): Promise<void> {
     stopProviderCachePolling();
     stopAllowlistCachePolling();
     stopCorsCachePolling();
+    stopVaultRefresh();
     clearInterval(sessionPurge);
     server.close(async () => { await closeAllPools(); closeDb(); process.exit(0); });
     setTimeout(() => process.exit(1), 10_000);

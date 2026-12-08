@@ -1,7 +1,7 @@
 import { beginLog, remoteTarget } from "../logging/capture.js";
 import { Pool } from "undici";
 import CircuitBreaker from "opossum";
-import { resolveSecret } from "../secrets/resolver.js";
+import { resolveSecretAsync } from "../secrets/resolver.js";
 import { config } from "../config/appConfig.js";
 
 const breakers = new Map<string, CircuitBreaker>();
@@ -92,7 +92,7 @@ export async function callUpstream(
   if (endpoint.upstream.auth_type !== "none" && endpoint.upstream.auth_type !== "forward_cookie") {
     const secretRef = endpoint.upstream.auth_config?.secret_ref;
     if (secretRef) {
-      const secretValue = resolveSecret(String(secretRef));
+      const secretValue = await resolveSecretAsync(String(secretRef));
       if (endpoint.upstream.auth_type === "bearer") {
         reqHeaders["Authorization"] = `Bearer ${secretValue}`;
       } else if (endpoint.upstream.auth_type === "apikey") {

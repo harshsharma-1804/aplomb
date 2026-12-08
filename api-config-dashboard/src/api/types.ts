@@ -319,6 +319,29 @@ export interface Secret {
   created_at: string;
   rotated_at: string | null;
   last_used_at: string | null;
+  /** "aplomb": encrypted here. "vault": read from an outside vault connection. */
+  source: "aplomb" | "vault";
+  vault_id: string | null;
+  vault_path: string | null;
+  vault_key: string | null;
+  vault_name?: string | null;
+  vault_kind?: VaultKind | null;
+  /** For vault-backed secrets: when the value was last read, and the last error. */
+  status?: { loaded_at: string | null; error: string | null } | null;
+}
+
+export type VaultKind = "hashicorp" | "aws" | "http";
+
+export interface VaultConnection {
+  _id: string;
+  name: string;
+  kind: VaultKind;
+  config: Record<string, unknown>;
+  credential_secret_id: string | null;
+  credential_name: string | null;
+  secrets_count: number;
+  created_at: string;
+  updated_at: string;
 }
 
 // ── Mail (SMTP senders + purpose routing) ─────────────────────────────────────

@@ -1,0 +1,9 @@
+.app-vault-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.app-vault-test { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px 12px; margin: 6px 0 4px; }
+.app-vault-test legend { padding: 0 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.app-vault-test .ui-hint { margin: 8px 0 0; }
+.app-test-ok { color: var(--success); font-size: 12.5px; }
+.app-test-fail { color: var(--danger); font-size: 12.5px; }
+.app-secret-where { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.app-secret-where .ui-mono { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+@media (max-width: 700px) { .app-vault-grid { grid-template-columns: 1fr; } }
